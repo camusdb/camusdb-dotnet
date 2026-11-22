@@ -60,6 +60,41 @@ await connection.CreateCamusCommand(
     "ALTER TABLE products DROP CONSTRAINT positive_price").ExecuteDDLAsync();
 ```
 
+## DDL in a transaction
+
+A DDL command with a `Transaction` sends the transaction with the statement. The server setting `transactional_ddl_enabled` decides what the statement does. The server got this setting on 2026-11-22, and it is off by default:
+
+- **Setting off, or an older server.** The statement commits at once, in a transaction of its own. A later `Rollback` does not undo it.
+- **Setting on.** The statement becomes part of the transaction. The later statements of the transaction see the change. `Commit` makes the change visible together with the rows. `Rollback` undoes both.
+
+```csharp
+await using CamusTransaction transaction = await connection.BeginTransactionAsync();
+
+await using CamusCommand create = connection.CreateCamusCommand("CREATE TABLE audit (id INT64 PRIMARY KEY NOT NULL, note STRING)");
+create.Transaction = transaction;
+await create.ExecuteDDLAsync();
+
+await using CamusCommand insert = connection.CreateCamusCommand("INSERT INTO audit (id, note) VALUES (1, 'created')");
+insert.Transaction = transaction;
+await insert.ExecuteNonQueryAsync();
+
+await transaction.CommitAsync();   // the table and its row become visible together
+```
+
+With the setting on, the server refuses some statements in a transaction with `CADB0538`. Commit or roll back first, then run them:
+
+- `CREATE INDEX`, `ADD UNIQUE` and `ADD PRIMARY KEY`, unless the transaction created the table and wrote no rows to it.
+- `ADD COLUMN` with `NOT NULL`, a default or an identity, with the same exception. A nullable `ADD COLUMN` with no default runs on any table.
+- Foreign keys, check constraints, `DROP CONSTRAINT`, `SET NOT NULL`, `DROP NOT NULL`, `SET STORAGE`, sequences, triggers, functions, extensions and materialized views.
+
+Other errors to expect with the setting on:
+
+- `CADB0504`: another transaction holds the DDL lock of the database for more than 30 seconds. The error is retryable.
+- `CADB0502` at `Commit`: the schema changed after the first DDL statement of the transaction. The transaction rolls back. Run it again from `BEGIN`. `SerializableRetryHelper.IsRetryable` returns true for both codes.
+- `CADB0509` at `Commit`: the rows committed, but the server did not confirm the schema change. The driver sends `COMMIT` again on the same transaction, as it does for every `CADB0509`.
+
+For EF Core migrations, see [The migration transaction](../efcore/migrations.md#the-migration-transaction).
+
 ## Truncate a table
 
 `TRUNCATE TABLE t` (or `TRUNCATE t`) removes all rows of a table at once. Run it with `ExecuteDDLAsync` or `ExecuteNonQueryAsync`:

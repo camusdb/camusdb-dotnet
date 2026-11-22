@@ -68,6 +68,34 @@ public partial class AddStockColumn : Migration
 }
 ```
 
+## The migration transaction
+
+EF Core runs the commands of a migration in a transaction. A command that suppresses the transaction runs outside it: EF Core commits the open transaction before the command and begins a new one after it.
+
+The server setting `transactional_ddl_enabled` decides what a schema statement does in that transaction. The server got this setting on 2026-11-22, and it is off by default:
+
+- **Setting off, or an older server.** Each schema statement commits at once. A failed migration keeps the schema statements that ran before the failure.
+- **Setting on.** The schema statements that stay in the transaction roll back with it. A failed migration undoes them, together with the rows it wrote.
+
+With the setting on, the server refuses some statements in a transaction (`CADB0538`). The provider runs these commands outside the migration transaction:
+
+| Command | Outside the transaction |
+| --- | --- |
+| Add / drop foreign key, add / drop check constraint | Always |
+| Alter column nullability (`SET NOT NULL` / `DROP NOT NULL`), `SET STORAGE` | Always |
+| Create / alter / rename / restart / drop sequence | Always |
+| `TruncateTable`, `RewriteStorage` | Always |
+| Create index, unique index or unique constraint | Unless the table was created in the same transaction and has no rows from it |
+| Add column with `NOT NULL` or a default | Same as create index |
+
+Every other command stays in the transaction. This includes create, drop and rename table, drop and rename column, drop and rename index, a nullable add column with no default, comments and raw SQL. A raw SQL step keeps its own `suppressTransaction` value.
+
+A table counts as created in the transaction only until the next command that runs outside it, because that command ends the transaction. An `InsertData`, `UpdateData` or `DeleteData` step on the table, or any raw SQL step, also ends the count.
+
+EF Core logs `NonTransactionalMigrationOperationWarning` for each command that runs outside the transaction. The warning is correct for every server: a failure after such a command leaves the migration partly applied. EF Core also refuses to run a migration with such a command inside a transaction that you began yourself.
+
+With the setting off, a command that runs outside the transaction changes nothing for the schema statement itself, because the statement commits at once in both cases. The only difference is for the rows of `InsertData` and raw SQL steps before the command: they commit before the command, not at the end of the migration.
+
 ## Comments
 
 `HasComment` (or `[Comment]`) works on tables, columns and indexes:
