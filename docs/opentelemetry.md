@@ -66,6 +66,26 @@ Spans are children of `Activity.Current`. Transport HTTP or gRPC spans are child
 
 If `count` stays at `MaxAutoPrepare` and `evictions` grows, raise [MaxAutoPrepare](client/prepared-statements.md).
 
+### Round-trip profile
+
+The meter `CamusTelemetry.RoundTripMeterName` (`"CamusDB.Client.RoundTrip"`) splits the time of each operation on the batched gRPC transport. It is a separate meter because it records several measurements for every operation. Enable it to diagnose latency, and leave it off for monitoring. `AddCamusDBInstrumentation` does not enable it.
+
+| Metric | Counts |
+| --- | --- |
+| `camusdb.client.round_trip.ops` | Answered operations, by `camusdb.round_trip.kind`: `query`, `query_txn` (a query inside a transaction), `non_query`, `start`, `commit`, `rollback`, `prepare`, `close` |
+| `camusdb.client.round_trip.time` | Milliseconds, by kind and `camusdb.round_trip.stage` |
+
+A stage's mean is its time divided by the operation count of the kind.
+
+| Stage | Interval |
+| --- | --- |
+| `queue` | From the caller handing the operation to the batcher to the start of the stream write that carries it |
+| `exchange` | From the start of that write to the last response message of the operation being read. It contains the write, the connection in both directions and the server's work |
+| `send` | The stream write alone. It lies inside `exchange` |
+| `resume` | From the last response message to the caller's continuation running. An operation of a pipeline has no `resume` |
+
+An operation that failed, or was cancelled, is not recorded.
+
 ## Notes
 
 - With no listener, telemetry costs nothing.
