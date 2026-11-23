@@ -77,20 +77,24 @@ The server setting `transactional_ddl_enabled` decides what a schema statement d
 - **Setting off, or an older server.** Each schema statement commits at once. A failed migration keeps the schema statements that ran before the failure.
 - **Setting on.** The schema statements that stay in the transaction roll back with it. A failed migration undoes them, together with the rows it wrote.
 
-With the setting on, the server refuses some statements in a transaction (`CADB0538`). The provider runs these commands outside the migration transaction:
+With the setting on, the server refuses some statements in a transaction (`CADB0538`). With the setting off, a schema statement on a table that the open transaction wrote makes the commit fail (`CADB0502`). The provider runs these commands outside the migration transaction:
 
 | Command | Outside the transaction |
 | --- | --- |
-| Add / drop foreign key, add / drop check constraint | Always |
-| Alter column nullability (`SET NOT NULL` / `DROP NOT NULL`), `SET STORAGE` | Always |
-| Create / alter / rename / restart / drop sequence | Always |
-| `TruncateTable`, `RewriteStorage` | Always |
-| Create index, unique index or unique constraint | Unless the table was created in the same transaction and has no rows from it |
-| Add column with `NOT NULL` or a default | Same as create index |
+| Restart sequence, `TruncateTable`, `RewriteStorage` | Always |
+| Create index, unique index or unique constraint; add column with `NOT NULL` or a default; add check constraint; `SET NOT NULL`; add foreign key | When the transaction wrote rows to the table. Also when the transaction changed the table before, unless it created the table |
+| Add foreign key | Also when the transaction wrote rows to the referenced table. On an existing table, also when the transaction created or changed the referenced table |
+| Drop foreign key, drop check constraint, `DROP NOT NULL`, `SET STORAGE` | When the transaction wrote rows to the table |
 
-Every other command stays in the transaction. This includes create, drop and rename table, drop and rename column, drop and rename index, a nullable add column with no default, comments and raw SQL. A raw SQL step keeps its own `suppressTransaction` value.
+Every other command stays in the transaction. This includes create, drop and rename table, a nullable add column with no default, drop and rename column, drop and rename index, comments, the other sequence commands and raw SQL. A raw SQL step keeps its own `suppressTransaction` value.
 
-A table counts as created in the transaction only until the next command that runs outside it, because that command ends the transaction. An `InsertData`, `UpdateData` or `DeleteData` step on the table, or any raw SQL step, also ends the count.
+Thus one command that reads the rows of an existing table (for example a new index) stays in the transaction, and the next such command on the same table runs outside. To keep a migration atomic, make that command the first one on its table.
+
+The provider forgets what the transaction created, changed and wrote at each command that runs outside, because that command ends the transaction. A raw SQL step can change any table, so after it the next command in the table above runs outside.
+
+With the setting on, a check constraint, a `SET NOT NULL` and a foreign key on an existing table hold for every transaction from the command on, before the migration commits. A rollback removes them.
+
+A server from before this rule (the first version of the setting) refuses more statements. With the setting on, use a server that is as new as the provider.
 
 EF Core logs `NonTransactionalMigrationOperationWarning` for each command that runs outside the transaction. The warning is correct for every server: a failure after such a command leaves the migration partly applied. EF Core also refuses to run a migration with such a command inside a transaction that you began yourself.
 

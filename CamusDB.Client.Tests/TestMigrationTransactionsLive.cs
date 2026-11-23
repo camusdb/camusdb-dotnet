@@ -7,9 +7,11 @@
  * drops at the end. TestMigrationTransactions pins which command suppresses the transaction.
  *
  * TestMixedMigrationApplies runs against the shared instance, with transactional_ddl_enabled on or
- * off. TestFailedMigrationRollsBackItsSchema needs the setting on, so it is opt-in:
+ * off. TestFailedMigrationRollsBackItsSchema and TestMigrationOfExistingTablesIsAtomic need the setting
+ * on, so they are opt-in:
  *   start the server with transactional_ddl_enabled: true in its YAML config
  *   export CAMUSDB_TEST_TRANSACTIONAL_DDL=true
+ *   export CAMUSDB_TEST_ENDPOINT=http://host:port   (default http://localhost:5095)
  *   dotnet test --filter FullyQualifiedName~TestMigrationTransactionsLive
  */
 
@@ -28,9 +30,11 @@ public class TestMigrationTransactionsLive
     private static bool TransactionalDdl =>
         string.Equals(Environment.GetEnvironmentVariable("CAMUSDB_TEST_TRANSACTIONAL_DDL"), "true", StringComparison.OrdinalIgnoreCase);
 
+    private static string Endpoint => Environment.GetEnvironmentVariable("CAMUSDB_TEST_ENDPOINT") ?? "http://localhost:5095";
+
     private static DbContext NewContext(string database)
         => new(new DbContextOptionsBuilder()
-            .UseCamusDB($"Endpoint=http://localhost:5095;Database={database}")
+            .UseCamusDB($"Endpoint={Endpoint};Database={database}")
             .Options);
 
     private static async Task<string> CreatedDatabaseAsync()
@@ -154,6 +158,84 @@ public class TestMigrationTransactionsLive
         finally
         {
             await DropAsync(database);
+        }
+    }
+
+    /// <summary>
+    /// With <c>transactional_ddl_enabled</c> on, a migration that creates and seeds a table, indexes a table
+    /// that holds rows, adds a constraint and a sequence is atomic: a failure of its last step leaves
+    /// nothing, and without the failure every step is there.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TestMigrationOfExistingTablesIsAtomic(bool fails)
+    {
+        if (!TransactionalDdl)
+            return;
+
+        string database = await CreatedDatabaseAsync();
+        try
+        {
+            await using DbContext ctx = NewContext(database);
+            await ExecuteAsync(ctx, "CREATE TABLE `existing` (`Id` INT64 NOT NULL, `V` STRING, PRIMARY KEY (`Id`))");
+            await ExecuteAsync(ctx, "CREATE TABLE `checked` (`Id` INT64 NOT NULL, `V` INT64, PRIMARY KEY (`Id`))");
+            await ExecuteAsync(ctx, "CREATE TABLE `wide` (`Id` INT64 NOT NULL, PRIMARY KEY (`Id`))");
+            await ExecuteAsync(ctx, "CREATE SEQUENCE `kept`");
+            await ExecuteAsync(ctx, "INSERT INTO `existing` (`Id`, `V`) VALUES (1, 'a')");
+            await ExecuteAsync(ctx, "INSERT INTO `checked` (`Id`, `V`) VALUES (1, 5)");
+            await ExecuteAsync(ctx, "INSERT INTO `wide` (`Id`) VALUES (1)");
+
+            List<MigrationOperation> operations =
+            [
+                CreateTable("child", Column("child", "ParentId", typeof(long), "int64", nullable: true)),
+                new CreateIndexOperation { Table = "child", Name = "ix_child_parent", Columns = ["ParentId"] },
+                new InsertDataOperation { Table = "child", Columns = ["Id", "ParentId"], Values = new object?[,] { { 10L, 1L } } },
+                new CreateIndexOperation { Table = "existing", Name = "ix_existing_v", Columns = ["V"] },
+                new AddCheckConstraintOperation { Table = "checked", Name = "ck_v", Sql = "`V` > 0" },
+                Column("wide", "Score", typeof(long), "int64", nullable: false, defaultValue: 7L),
+                new CreateSequenceOperation { Name = "s_child", ClrType = typeof(long), StartValue = 100 },
+                new RenameSequenceOperation { Name = "kept", NewName = "moved" },
+            ];
+
+            if (fails)
+                operations.Add(new InsertDataOperation { Table = "child", Columns = ["Id", "ParentId"], Values = new object?[,] { { 10L, 2L } } });
+
+            IReadOnlyList<MigrationCommand> commands = ctx.GetService<IMigrationsSqlGenerator>().Generate(operations, null);
+            Assert.All(commands, command => Assert.False(command.TransactionSuppressed, command.CommandText));
+
+            if (fails)
+                await Assert.ThrowsAsync<CamusException>(() => MigrateAsync(ctx, [.. operations]));
+            else
+                await MigrateAsync(ctx, [.. operations]);
+
+            Assert.Equal(!fails, await SucceedsAsync(ctx, "SELECT COUNT(*) FROM `child`"));
+            Assert.Equal(!fails, await SucceedsAsync(ctx, "SELECT COUNT(`Score`) FROM `wide`"));
+            Assert.Equal(!fails, await SucceedsAsync(ctx, "SELECT nextval('s_child')"));
+            Assert.Equal(!fails, await SucceedsAsync(ctx, "SELECT nextval('moved')"));
+            Assert.Equal(fails, await SucceedsAsync(ctx, "INSERT INTO `checked` (`Id`, `V`) VALUES (2, -1)"));
+            Assert.Equal(!fails, await SucceedsAsync(ctx, "ALTER TABLE `existing` DROP INDEX `ix_existing_v`"));
+        }
+        finally
+        {
+            await DropAsync(database);
+        }
+    }
+
+    private static async Task<bool> SucceedsAsync(DbContext ctx, string sql)
+    {
+        try
+        {
+            if (sql.StartsWith("SELECT", StringComparison.Ordinal))
+                await ScalarAsync(ctx, sql);
+            else
+                await ExecuteAsync(ctx, sql);
+
+            return true;
+        }
+        catch (CamusException)
+        {
+            return false;
         }
     }
 }

@@ -83,9 +83,10 @@ await transaction.CommitAsync();   // the table and its row become visible toget
 
 With the setting on, the server refuses some statements in a transaction with `CADB0538`. Commit or roll back first, then run them:
 
-- `CREATE INDEX`, `ADD UNIQUE` and `ADD PRIMARY KEY`, unless the transaction created the table and wrote no rows to it.
-- `ADD COLUMN` with `NOT NULL`, a default or an identity, with the same exception. A nullable `ADD COLUMN` with no default runs on any table.
-- Foreign keys, check constraints, `DROP CONSTRAINT`, `SET NOT NULL`, `DROP NOT NULL`, `SET STORAGE`, sequences, triggers, functions, extensions and materialized views.
+- `TRUNCATE`, `ALTER TABLE ... REWRITE STORAGE`, `ALTER SEQUENCE ... RESTART`, `CREATE MATERIALIZED VIEW`, `REFRESH MATERIALIZED VIEW` and `CREATE TABLE ... RELINK`.
+- A statement that reads every row of a table (`CREATE INDEX`, `ADD UNIQUE`, `ADD PRIMARY KEY`, `ADD COLUMN` with `NOT NULL`, a default or an identity, `ADD CONSTRAINT`, `SET NOT NULL`), when the transaction did not create the table and it wrote rows to the table or changed the table before. An index, a column fill, and a foreign key that needs a new index, are also refused when the transaction holds locks on rows of the table from a read. Run such a statement first in the transaction.
+
+A `CHECK`, a `NOT NULL` and a foreign key that such a statement adds to an existing table hold for every transaction from the statement on. A rollback removes them. The counter of a sequence is not transactional: `nextval` values of a rolled-back transaction are gone, and an `ALTER SEQUENCE` reaches the counter after the commit.
 
 Other errors to expect with the setting on:
 

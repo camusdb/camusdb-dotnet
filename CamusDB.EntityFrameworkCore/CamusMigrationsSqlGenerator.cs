@@ -40,145 +40,38 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     {
         IReadOnlyList<MigrationOperation> prepared = ForeignKeysEnabled ? FoldIndexesIntoCreateTable(operations) : operations;
 
-        HashSet<MigrationOperation>? previous = stagedInTransaction;
-        stagedInTransaction = FindStagedInTransaction(prepared);
+        MigrationTransactionPlan? previous = transactionPlan;
+        transactionPlan = MigrationTransactionPlan.Build(prepared, ForeignKeysEnabled);
         try
         {
             return base.Generate(prepared, model, options);
         }
         finally
         {
-            stagedInTransaction = previous;
+            transactionPlan = previous;
         }
     }
 
     /// <summary>
-    /// The <c>ADD COLUMN</c>, <c>CREATE INDEX</c> and unique-constraint operations of the current
-    /// <see cref="Generate(IReadOnlyList{MigrationOperation}, IModel?, MigrationsSqlGenerationOptions)"/>
-    /// call that can stay in the migration transaction. Every other such operation runs outside it.
+    /// Which commands of the current
+    /// <see cref="Generate(IReadOnlyList{MigrationOperation}, IModel?, MigrationsSqlGenerationOptions)"/> call
+    /// run outside the migration transaction. Null when one operation is generated on its own.
     /// </summary>
-    private HashSet<MigrationOperation>? stagedInTransaction;
+    private MigrationTransactionPlan? transactionPlan;
 
     /// <summary>
-    /// Finds the operations that read every row of their table (an index build, a column fill) and that
-    /// the server still accepts in the migration transaction when <c>transactional_ddl_enabled</c> is on.
+    /// True when the command of <paramref name="operation"/> runs outside the migration transaction. With no
+    /// plan nothing is known about the operations before it, so it runs outside.
     /// </summary>
-    /// <remarks>
-    /// <para>With <c>transactional_ddl_enabled</c> on, a schema statement in an explicit transaction
-    /// becomes part of that transaction, and the server refuses with <c>CADB0538</c> each statement that
-    /// it cannot yet run there. These statements cannot run there:</para>
-    /// <list type="bullet">
-    /// <item>Foreign keys, check constraints, <c>DROP CONSTRAINT</c>, <c>SET NOT NULL</c>,
-    /// <c>DROP NOT NULL</c>, <c>SET STORAGE</c> and all sequence statements. These always run outside the
-    /// migration transaction.</item>
-    /// <item><c>CREATE INDEX</c> and <c>CREATE UNIQUE INDEX</c>, unless the table was created in the same
-    /// transaction and has no rows from it.</item>
-    /// <item><c>ADD COLUMN</c> with <c>NOT NULL</c> or a default, with the same exception.</item>
-    /// </list>
-    /// <para>EF Core commits the migration transaction before a command that suppresses it, and begins a
-    /// new one for the next command. Thus a table counts as created in the transaction only until the
-    /// next suppressed command. A raw SQL step can write any table, so it also ends the count. An
-    /// operation that this method cannot prove safe runs outside the transaction.</para>
-    /// <para>With the setting off, and on a server that predates it, a schema statement commits at once
-    /// in a transaction of its own. There, a suppressed command changes nothing for the schema statement
-    /// itself.</para>
-    /// </remarks>
-    private HashSet<MigrationOperation> FindStagedInTransaction(IReadOnlyList<MigrationOperation> operations)
-    {
-        HashSet<MigrationOperation> staged = new(ReferenceEqualityComparer.Instance);
-        HashSet<string> createdEmpty = new(StringComparer.Ordinal);
-
-        foreach (MigrationOperation operation in operations)
-        {
-            switch (operation)
-            {
-                case CreateTableWithIndexesOperation folded:
-                    createdEmpty.Add(folded.Table.Name);
-                    break;
-
-                case CreateTableOperation table:
-                    createdEmpty.Add(table.Name);
-                    break;
-
-                case DropTableOperation drop:
-                    createdEmpty.Remove(drop.Name);
-                    break;
-
-                case RenameTableOperation rename:
-                    if (createdEmpty.Remove(rename.Name) && rename.NewName is { } newName)
-                        createdEmpty.Add(newName);
-                    break;
-
-                case InsertDataOperation insert:
-                    createdEmpty.Remove(insert.Table);
-                    break;
-
-                case UpdateDataOperation update:
-                    createdEmpty.Remove(update.Table);
-                    break;
-
-                case DeleteDataOperation delete:
-                    createdEmpty.Remove(delete.Table);
-                    break;
-
-                case SqlOperation:
-                    createdEmpty.Clear();
-                    break;
-
-                case AddColumnOperation column:
-                    if (NeedsNoRowWork(column) || createdEmpty.Contains(column.Table))
-                        staged.Add(column);
-                    else
-                        createdEmpty.Clear();
-                    break;
-
-                case CreateIndexOperation index:
-                    if (index.Table is { } indexTable && createdEmpty.Contains(indexTable))
-                        staged.Add(index);
-                    else
-                        createdEmpty.Clear();
-                    break;
-
-                case AddUniqueConstraintOperation unique:
-                    if (createdEmpty.Contains(unique.Table))
-                        staged.Add(unique);
-                    else
-                        createdEmpty.Clear();
-                    break;
-
-                case AddForeignKeyOperation or DropForeignKeyOperation:
-                    if (ForeignKeysEnabled)
-                        createdEmpty.Clear();
-                    break;
-
-                case AddCheckConstraintOperation or DropCheckConstraintOperation or SequenceOperation
-                    or DropSequenceOperation or RenameSequenceOperation or RestartSequenceOperation:
-                    createdEmpty.Clear();
-                    break;
-
-                case AlterColumnOperation alter:
-                    if (alter.IsNullable != alter.OldColumn.IsNullable || GetStorage(alter) != GetStorage(alter.OldColumn))
-                        createdEmpty.Clear();
-                    break;
-            }
-        }
-
-        return staged;
-    }
+    private bool RunsOutsideTransaction(MigrationOperation operation)
+        => transactionPlan is null || transactionPlan.RunsOutside(operation);
 
     /// <summary>
     /// True when an <c>ADD COLUMN</c> gives no existing row a value: a nullable column with no default.
     /// An older row reads NULL for such a column, so the server adds it without a fill.
     /// </summary>
-    private static bool NeedsNoRowWork(AddColumnOperation column)
+    internal static bool NeedsNoRowWork(AddColumnOperation column)
         => column.IsNullable && column.DefaultValue is null && string.IsNullOrEmpty(column.DefaultValueSql);
-
-    /// <summary>
-    /// True when <paramref name="operation"/> must run outside the migration transaction. Only the
-    /// operations that <see cref="FindStagedInTransaction"/> accepted stay in it.
-    /// </summary>
-    private bool SuppressesStagedTransaction(MigrationOperation operation)
-        => stagedInTransaction is null || !stagedInTransaction.Contains(operation);
 
     private static IReadOnlyList<MigrationOperation> FoldIndexesIntoCreateTable(IReadOnlyList<MigrationOperation> operations)
     {
@@ -224,7 +117,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     }
 
     /// <summary>A <c>CreateTable</c> and the <c>CreateIndex</c> operations folded into it.</summary>
-    private sealed class CreateTableWithIndexesOperation(CreateTableOperation table, IReadOnlyList<CreateIndexOperation> indexes)
+    internal sealed class CreateTableWithIndexesOperation(CreateTableOperation table, IReadOnlyList<CreateIndexOperation> indexes)
         : MigrationOperation
     {
         public CreateTableOperation Table { get; } = table;
@@ -368,7 +261,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append(" COMMENT ").Append(CamusCommentSyntax.Literal(operation.Comment, $"column '{operation.Table}.{operation.Name}'"));
 
         if (terminate)
-            builder.EndCommand(SuppressesStagedTransaction(operation));
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     protected override void Generate(
@@ -408,7 +301,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         if (!terminate)
             return;
 
-        builder.EndCommand(SuppressesStagedTransaction(operation));
+        builder.EndCommand(RunsOutsideTransaction(operation));
 
         // CamusDB has no inline COMMENT clause on standalone CREATE INDEX — only on the inline
         // KEY form inside CREATE TABLE — so the comment goes out as its own statement.
@@ -514,8 +407,8 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     // CamusDB cannot change a column's stored type in place, but it does support toggling a column's
     // NOT NULL constraint (ALTER COLUMN ... SET/DROP NOT NULL), changing its storage strategy
     // (ALTER COLUMN ... SET STORAGE) and re-describing it (COMMENT ON COLUMN). Map those three; reject
-    // anything that would require rewriting the column's type. The NOT NULL and storage commands run
-    // outside the migration transaction (see the AddForeignKeyOperation overload); the comment stays in it.
+    // anything that would require rewriting the column's type. The NOT NULL and the storage commands can run
+    // outside the migration transaction (see MigrationTransactionPlan); the comment stays in it.
     protected override void Generate(AlterColumnOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
         var helper = Dependencies.SqlGenerationHelper;
@@ -547,7 +440,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                    .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
                    .Append(operation.IsNullable ? " DROP NOT NULL" : " SET NOT NULL");
-            builder.EndCommand(suppressTransaction: true);
+            builder.EndCommand(RunsOutsideTransaction(operation));
         }
 
         // SET STORAGE changes the form of future writes only; the rows already stored keep their form
@@ -558,7 +451,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                    .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
                    .Append(" SET STORAGE ").Append((storage ?? CamusColumnStorage.Extended).ToSql());
-            builder.EndCommand(suppressTransaction: true);
+            builder.EndCommand(transactionPlan is null || transactionPlan.RunsStorageOutside(operation));
         }
 
         if (commentChanged)
@@ -595,7 +488,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append(" STORAGE ").Append(storage.ToSql());
     }
 
-    private static CamusColumnStorage? GetStorage(ColumnOperation column)
+    internal static CamusColumnStorage? GetStorage(ColumnOperation column)
         => column[CamusAnnotationNames.ColumnStorage] switch
         {
             null => null,
@@ -670,10 +563,9 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     /// stays behind. See <see cref="CamusForeignKeySyntax"/> for the referential actions.
     /// </summary>
     /// <remarks>
-    /// The command runs outside the migration transaction. With <c>transactional_ddl_enabled</c> on, the
-    /// server refuses a foreign key in an explicit transaction (<c>CADB0538</c>). The same applies to
-    /// <c>DROP CONSTRAINT</c>, check constraints, <c>SET NOT NULL</c>, <c>DROP NOT NULL</c>,
-    /// <c>SET STORAGE</c> and every sequence statement.
+    /// <see cref="MigrationTransactionPlan"/> decides whether the command stays in the migration transaction.
+    /// With <c>transactional_ddl_enabled</c> on, the server enforces the constraint for every transaction from
+    /// the statement on, and a rollback of the migration removes it.
     /// </remarks>
     protected override void Generate(AddForeignKeyOperation operation, IModel? model, MigrationCommandListBuilder builder, bool terminate = true)
     {
@@ -684,7 +576,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" ADD ").Append(ForeignKeyConstraint(operation));
 
         if (terminate)
-            builder.EndCommand(suppressTransaction: true);
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // DROP CONSTRAINT finds a constraint by name across CHECK, named NOT NULL and FOREIGN KEY. It also
@@ -699,7 +591,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" DROP CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name));
 
         if (terminate)
-            builder.EndCommand(suppressTransaction: true);
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     private static string ForeignKeyConstraint(AddForeignKeyOperation operation)
@@ -727,7 +619,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         builder.Append("CREATE UNIQUE INDEX ").Append(helper.DelimitIdentifier(operation.Name))
                .Append(" ON ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" (").Append(DelimitList(operation.Columns)).Append(")");
-        builder.EndCommand(SuppressesStagedTransaction(operation));
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     protected override void Generate(DropUniqueConstraintOperation operation, IModel? model, MigrationCommandListBuilder builder)
@@ -744,7 +636,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" ADD CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name))
                .Append(" CHECK (").Append(operation.Sql).Append(")");
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // CamusDB resolves DROP CONSTRAINT against both CHECK and named NOT NULL constraints by name.
@@ -753,7 +645,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         var helper = Dependencies.SqlGenerationHelper;
         builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" DROP CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name));
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // CamusDB has no schemas, so the Schema of every sequence operation is ignored, as it is for tables.
@@ -768,13 +660,13 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             operation.MaxValue,
             operation.IsCyclic,
             ifNotExists: false));
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand();
     }
 
     protected override void Generate(DropSequenceOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
         builder.Append("DROP SEQUENCE ").Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Name));
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand();
     }
 
     /// <summary>
@@ -807,7 +699,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
 
         builder.Append("ALTER SEQUENCE ").Append(Dependencies.SqlGenerationHelper.DelimitIdentifier(operation.Name))
                .Append(" ").Append(string.Join(" ", options));
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand();
     }
 
     // A rename is metadata only: the counter keeps its position, and a column default that draws from
@@ -820,7 +712,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         var helper = Dependencies.SqlGenerationHelper;
         builder.Append("ALTER SEQUENCE ").Append(helper.DelimitIdentifier(operation.Name))
                .Append(" RENAME TO ").Append(helper.DelimitIdentifier(newName));
-        builder.EndCommand(suppressTransaction: true);
+        builder.EndCommand();
     }
 
     /// <summary>

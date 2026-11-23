@@ -15,9 +15,10 @@ namespace CamusDB.Client.Tests;
 
 /// <summary>
 /// Which migration commands run in the migration transaction. With <c>transactional_ddl_enabled</c> on,
-/// the server refuses with <c>CADB0538</c> each schema statement that it cannot yet run in an explicit
-/// transaction, so the generator must suppress the transaction for those commands. No server is needed:
-/// these assert <see cref="MigrationCommand.TransactionSuppressed"/> on each generated command.
+/// the server refuses with <c>CADB0538</c> each schema statement that it cannot run in an explicit
+/// transaction, and with it off a statement on a table that the transaction wrote makes its commit fail, so
+/// the generator must suppress the transaction for those commands. No server is needed: these assert
+/// <see cref="MigrationCommand.TransactionSuppressed"/> on each generated command.
 /// </summary>
 public class TestMigrationTransactions
 {
@@ -80,14 +81,81 @@ public class TestMigrationTransactions
         Assert.All(commands, c => Assert.False(c.TransactionSuppressed, c.CommandText));
     }
 
+    /// <summary>
+    /// The server takes one statement that reads every row of an existing table into a transaction. After
+    /// it, the transaction changed the table, so the next one must run outside.
+    /// </summary>
     [Fact]
-    public void TestIndexOnExistingTableRunsOutsideTransaction()
+    public void TestFirstIndexOfAnExistingTableStaysAndTheSecondRunsOutside()
     {
-        IReadOnlyList<MigrationCommand> commands = Generate(
-            Index("existing", "ix_plain"),
-            new AddUniqueConstraintOperation { Table = "existing", Name = "ak_existing", Columns = ["Id"] });
+        Assert.Equal(
+            [
+                ("CREATE INDEX IF NOT EXISTS `ix_first` ON `existing` (`Id`)", false),
+                ("CREATE INDEX IF NOT EXISTS `ix_other` ON `other` (`Id`)", false),
+                ("CREATE UNIQUE INDEX `ak_existing` ON `existing` (`Id`)", true),
+                ("CREATE INDEX IF NOT EXISTS `ix_third` ON `existing` (`Id`)", false),
+            ],
+            Shape(Generate(
+                Index("existing", "ix_first"),
+                Index("other", "ix_other"),
+                new AddUniqueConstraintOperation { Table = "existing", Name = "ak_existing", Columns = ["Id"] },
+                Index("existing", "ix_third"))));
+    }
 
-        Assert.All(commands, c => Assert.True(c.TransactionSuppressed, c.CommandText));
+    [Theory]
+    [InlineData("addcolumn")]
+    [InlineData("dropcolumn")]
+    [InlineData("renamecolumn")]
+    [InlineData("dropindex")]
+    [InlineData("renameindex")]
+    [InlineData("comment")]
+    [InlineData("renametable")]
+    public void TestIndexAfterAChangeOfAnExistingTableRunsOutside(string change)
+    {
+        string table = change == "renametable" ? "renamed" : "existing";
+
+        MigrationOperation first = change switch
+        {
+            "addcolumn" => Column("existing", "c", nullable: true),
+            "dropcolumn" => new DropColumnOperation { Table = "existing", Name = "c" },
+            "renamecolumn" => new RenameColumnOperation { Table = "existing", Name = "c", NewName = "d" },
+            "dropindex" => new DropIndexOperation { Table = "existing", Name = "i" },
+            "renameindex" => new RenameIndexOperation { Table = "existing", Name = "i", NewName = "j" },
+            "comment" => new AlterTableOperation { Name = "existing", Comment = "new", OldTable = new AlterTableOperation { Name = "existing" } },
+            _ => new RenameTableOperation { Name = "existing", NewName = "renamed" },
+        };
+
+        IReadOnlyList<MigrationCommand> commands = Generate(first, Index(table, "ix"));
+
+        Assert.False(commands[0].TransactionSuppressed);
+        Assert.True(commands[1].TransactionSuppressed);
+    }
+
+    /// <summary>
+    /// With the setting off, a schema statement on a table that the open transaction wrote makes the commit
+    /// of that transaction fail, so it runs outside on every server.
+    /// </summary>
+    [Fact]
+    public void TestRowsWrittenToAnExistingTableSendItsStatementsOutside()
+    {
+        InsertDataOperation Insert() => new() { Table = "existing", Columns = ["Id"], Values = new object?[,] { { 1L } } };
+
+        MigrationOperation[] statements =
+        [
+            Index("existing", "ix"),
+            Column("existing", "c", nullable: false, defaultValue: 0L),
+            new AddCheckConstraintOperation { Table = "existing", Name = "ck", Sql = "Id > 0" },
+            new DropCheckConstraintOperation { Table = "existing", Name = "ck" },
+            new AddForeignKeyOperation { Table = "existing", Name = "fk", Columns = ["PId"], PrincipalTable = "p", PrincipalColumns = ["Id"] },
+            new AddForeignKeyOperation { Table = "c", Name = "fk", Columns = ["PId"], PrincipalTable = "existing", PrincipalColumns = ["Id"] },
+            new DropForeignKeyOperation { Table = "existing", Name = "fk" },
+        ];
+
+        foreach (MigrationOperation statement in statements)
+        {
+            IReadOnlyList<MigrationCommand> commands = Generate(Insert(), statement);
+            Assert.True(commands[^1].TransactionSuppressed, commands[^1].CommandText);
+        }
     }
 
     [Fact]
@@ -110,10 +178,11 @@ public class TestMigrationTransactions
 
         Assert.Equal(
             [
+                ("CREATE INDEX IF NOT EXISTS `ix_first` ON `existing` (`Id`)", false),
                 ("CREATE INDEX IF NOT EXISTS `ix_comment` ON `existing` (`Id`)", true),
                 ("COMMENT ON INDEX `existing`.`ix_comment` IS 'lookup'", false),
             ],
-            Shape(Generate(index)));
+            Shape(Generate(Index("existing", "ix_first"), index)));
     }
 
     [Fact]
@@ -136,33 +205,37 @@ public class TestMigrationTransactions
     }
 
     [Fact]
-    public void TestSuppressedCommandEndsTheException()
+    public void TestSuppressedCommandForgetsTheTablesOfTheTransaction()
     {
-        // EF Core commits the migration transaction before the sequence statement and begins a new one
-        // after it, so the new transaction did not create the table.
-        IReadOnlyList<MigrationCommand> commands = Generate(
-            CreateTable("t"),
-            new CreateSequenceOperation { Name = "s", ClrType = typeof(long) },
-            Index("t", "ix_t"));
+        // EF Core commits the migration transaction before the restart and begins a new one after it, so
+        // the new transaction neither created nor wrote the table.
+        InsertDataOperation insert = new() { Table = "t", Columns = ["Id"], Values = new object?[,] { { 1L } } };
 
-        Assert.Equal(3, commands.Count);
-        Assert.False(commands[0].TransactionSuppressed);
-        Assert.StartsWith("CREATE SEQUENCE", commands[1].CommandText.Trim(), StringComparison.Ordinal);
-        Assert.True(commands[1].TransactionSuppressed);
-        Assert.True(commands[2].TransactionSuppressed);
+        Assert.Equal(
+            [
+                ("CREATE TABLE IF NOT EXISTS `t` (", false),
+                ("INSERT INTO `t` (`Id`) VALUES (1)", false),
+                ("ALTER SEQUENCE `s` RESTART", true),
+                ("CREATE INDEX IF NOT EXISTS `ix_t` ON `t` (`Id`)", false),
+            ],
+            Shape(Generate(CreateTable("t"), insert, new RestartSequenceOperation { Name = "s" }, Index("t", "ix_t"))));
     }
 
     [Fact]
-    public void TestRawSqlEndsTheException()
+    public void TestRawSqlSendsTheNextStatementOutside()
     {
-        IReadOnlyList<MigrationCommand> commands = Generate(
-            CreateTable("t"),
-            new SqlOperation { Sql = "INSERT INTO `t` (`Id`) VALUES (1)" },
-            Index("t", "ix_t"));
-
-        Assert.False(commands[0].TransactionSuppressed);
-        Assert.False(commands[1].TransactionSuppressed);
-        Assert.True(commands[2].TransactionSuppressed);
+        Assert.Equal(
+            [
+                ("CREATE TABLE IF NOT EXISTS `t` (", false),
+                ("INSERT INTO `t` (`Id`) VALUES (1)", false),
+                ("CREATE INDEX IF NOT EXISTS `ix_t` ON `t` (`Id`)", true),
+                ("CREATE INDEX IF NOT EXISTS `ix_u` ON `u` (`Id`)", false),
+            ],
+            Shape(Generate(
+                CreateTable("t"),
+                new SqlOperation { Sql = "INSERT INTO `t` (`Id`) VALUES (1)" },
+                Index("t", "ix_t"),
+                Index("u", "ix_u"))));
     }
 
     [Fact]
@@ -177,36 +250,54 @@ public class TestMigrationTransactions
     }
 
     [Theory]
-    [InlineData(true, null, null, false)]
-    [InlineData(false, null, null, true)]
-    [InlineData(true, 0L, null, true)]
-    [InlineData(true, null, "now()", true)]
-    public void TestAddColumnOnExistingTable(bool nullable, object? defaultValue, string? defaultSql, bool suppressed)
+    [InlineData(true, null, null)]
+    [InlineData(false, null, null)]
+    [InlineData(true, 0L, null)]
+    [InlineData(true, null, "now()")]
+    public void TestAddColumnOnExistingTableStays(bool nullable, object? defaultValue, string? defaultSql)
     {
         MigrationCommand command = Assert.Single(Generate(Column("existing", "c", nullable, defaultValue, defaultSql)));
-        Assert.Equal(suppressed, command.TransactionSuppressed);
+        Assert.False(command.TransactionSuppressed);
     }
 
     [Fact]
-    public void TestConstraintsAndSequencesRunOutsideTransaction()
+    public void TestConstraintsStayInTransactionOnTablesItDidNotChange()
     {
         IReadOnlyList<MigrationCommand> commands = Generate(
             new AddForeignKeyOperation { Table = "c", Name = "fk", Columns = ["PId"], PrincipalTable = "p", PrincipalColumns = ["Id"] },
             new DropForeignKeyOperation { Table = "c", Name = "fk" },
-            new AddCheckConstraintOperation { Table = "c", Name = "ck", Sql = "Id > 0" },
-            new DropCheckConstraintOperation { Table = "c", Name = "ck" },
-            new CreateSequenceOperation { Name = "s", ClrType = typeof(long) },
-            new AlterSequenceOperation { Name = "s", IncrementBy = 2, OldSequence = new CreateSequenceOperation { Name = "s", ClrType = typeof(long) } },
-            new RenameSequenceOperation { Name = "s", NewName = "s2" },
-            new RestartSequenceOperation { Name = "s2" },
-            new DropSequenceOperation { Name = "s2" });
+            new AddCheckConstraintOperation { Table = "d", Name = "ck", Sql = "Id > 0" },
+            new DropCheckConstraintOperation { Table = "d", Name = "ck" });
 
-        Assert.Equal(9, commands.Count);
-        Assert.All(commands, c => Assert.True(c.TransactionSuppressed, c.CommandText));
+        Assert.Equal(4, commands.Count);
+        Assert.All(commands, c => Assert.False(c.TransactionSuppressed, c.CommandText));
     }
 
     [Fact]
-    public void TestAlterColumnSuppressesNullabilityAndStorageButNotComment()
+    public void TestForeignKeyToATableOfTheTransactionRunsOutsideForAnExistingChildOnly()
+    {
+        AddForeignKeyOperation ForeignKey(string child)
+            => new() { Table = child, Name = "fk_" + child, Columns = ["Id"], PrincipalTable = "parent", PrincipalColumns = ["Id"] };
+
+        Assert.False(Generate(CreateTable("parent"), CreateTable("child"), ForeignKey("child"))[^1].TransactionSuppressed);
+        Assert.True(Generate(CreateTable("parent"), ForeignKey("existing"))[^1].TransactionSuppressed);
+        Assert.True(Generate(Column("parent", "c", nullable: true), ForeignKey("existing"))[^1].TransactionSuppressed);
+    }
+
+    [Fact]
+    public void TestSequencesStayInTransactionButRestartDoesNot()
+    {
+        IReadOnlyList<MigrationCommand> commands = Generate(
+            new CreateSequenceOperation { Name = "s", ClrType = typeof(long) },
+            new AlterSequenceOperation { Name = "s", IncrementBy = 2, OldSequence = new CreateSequenceOperation { Name = "s", ClrType = typeof(long) } },
+            new RenameSequenceOperation { Name = "s", NewName = "s2" },
+            new DropSequenceOperation { Name = "s2" },
+            new RestartSequenceOperation { Name = "s3" });
+
+        Assert.Equal([false, false, false, false, true], commands.Select(c => c.TransactionSuppressed));
+    }
+
+    private static AlterColumnOperation AlterColumn(bool nullable)
     {
         AlterColumnOperation operation = new()
         {
@@ -214,7 +305,7 @@ public class TestMigrationTransactions
             Name = "body",
             ClrType = typeof(string),
             ColumnType = "string",
-            IsNullable = false,
+            IsNullable = nullable,
             Comment = "text",
             OldColumn = new AddColumnOperation
             {
@@ -222,18 +313,49 @@ public class TestMigrationTransactions
                 Name = "body",
                 ClrType = typeof(string),
                 ColumnType = "string",
-                IsNullable = true,
+                IsNullable = !nullable,
             },
         };
         operation.AddAnnotation(CamusAnnotationNames.ColumnStorage, CamusColumnStorage.External);
+        return operation;
+    }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void TestAlterColumnStaysInTransaction(bool nullable)
+    {
         Assert.Equal(
             [
-                ("ALTER TABLE `docs` ALTER COLUMN `body` SET NOT NULL", true),
-                ("ALTER TABLE `docs` ALTER COLUMN `body` SET STORAGE EXTERNAL", true),
+                ("ALTER TABLE `docs` ALTER COLUMN `body` " + (nullable ? "DROP NOT NULL" : "SET NOT NULL"), false),
+                ("ALTER TABLE `docs` ALTER COLUMN `body` SET STORAGE EXTERNAL", false),
                 ("COMMENT ON COLUMN `docs`.`body` IS 'text'", false),
             ],
-            Shape(Generate(operation)));
+            Shape(Generate(AlterColumn(nullable))));
+    }
+
+    [Fact]
+    public void TestAlterColumnAfterAChangeSendsSetNotNullOutside()
+    {
+        Assert.Equal(
+            [
+                ("ALTER TABLE `docs` ADD COLUMN `c` INT64", false),
+                ("ALTER TABLE `docs` ALTER COLUMN `body` SET NOT NULL", true),
+                ("ALTER TABLE `docs` ALTER COLUMN `body` SET STORAGE EXTERNAL", false),
+                ("COMMENT ON COLUMN `docs`.`body` IS 'text'", false),
+            ],
+            Shape(Generate(Column("docs", "c", nullable: true), AlterColumn(nullable: false))));
+    }
+
+    [Fact]
+    public void TestAlterColumnAfterRowsSendsTheFirstCommandOutside()
+    {
+        InsertDataOperation insert = new() { Table = "docs", Columns = ["Id"], Values = new object?[,] { { 1L } } };
+
+        // The command that runs outside commits the rows, so the storage command after it can stay.
+        Assert.Equal(
+            [true, false, false],
+            Generate(insert, AlterColumn(nullable: true)).Skip(1).Select(c => c.TransactionSuppressed));
     }
 
     [Fact]

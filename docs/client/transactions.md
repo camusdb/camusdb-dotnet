@@ -23,6 +23,8 @@ await transaction.CommitAsync();
 
 `RollbackAsync()` rolls back. Disposing an unfinished transaction rolls it back, so `await using` never leaves its locks open.
 
+A schema statement with a `Transaction` is part of the transaction when the server setting `transactional_ddl_enabled` is on, and commits at once when it is off. See [DDL in a transaction](databases-and-ddl.md#ddl-in-a-transaction).
+
 ## Pipelined transactions
 
 A pipeline (`tx.CreatePipeline()`) sends several statements of one transaction in one round trip. `QueueReader`/`QueueNonQuery` return each statement's task. `SendAsync` sends the queue. `CommitAsync` sends it plus a commit that runs only if every statement succeeded; do not call `tx.CommitAsync` after it. With `DeferBegin = true` or [learned routing](learned-routing.md), `BEGIN` rides the first send.
