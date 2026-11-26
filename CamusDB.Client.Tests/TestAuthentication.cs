@@ -335,6 +335,107 @@ public class TestAuthentication
         Assert.Equal(3, login.Started);
     }
 
+    // ─── Renewal timer ────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task TheTimerRenewsAUsedTokenAtItsRenewalPointWithoutAStatement()
+    {
+        FakeLoginClient login = new() { ExpiresIn = TimeSpan.FromMinutes(15) };
+        TimerClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+
+        clock.Advance(TimeSpan.FromMinutes(12));        // 80% of 15 min; no statement arrives
+        await WaitUntil(() => provider.CurrentToken == "token-2");
+        Assert.Equal(2, login.Started);
+
+        // Past 95% of the first token's lifetime, a statement takes the renewed token and does not wait.
+        clock.Advance(TimeSpan.FromMinutes(3));
+        ValueTask<string?> statement = provider.GetTokenAsync(default);
+        Assert.True(statement.IsCompletedSuccessfully);
+        Assert.Equal("token-2", await statement);
+
+        // That statement used token-2, so the timer renews it at its own renewal point.
+        clock.Advance(TimeSpan.FromMinutes(9));
+        await WaitUntil(() => provider.CurrentToken == "token-3");
+        Assert.Equal(3, login.Started);
+    }
+
+    [Fact]
+    public async Task TheTimerLetsATokenThatServedNoStatementExpire()
+    {
+        FakeLoginClient login = new() { ExpiresIn = TimeSpan.FromMinutes(15) };
+        TimerClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+
+        clock.Advance(TimeSpan.FromMinutes(12));
+        await WaitUntil(() => provider.CurrentToken == "token-2");
+
+        // No statement took token-2, so its renewal point passes without a login.
+        clock.Advance(TimeSpan.FromMinutes(12));
+        await Task.Delay(50);
+        Assert.False(provider.RenewalInFlight);
+        Assert.Equal(2, login.Started);
+
+        // After it expires, the next statement waits for a login.
+        clock.Advance(TimeSpan.FromMinutes(3));
+        Assert.Equal("token-3", await provider.GetTokenAsync(default));
+        Assert.Equal(3, login.Started);
+    }
+
+    [Fact]
+    public async Task TheTimerTriesAFailedRenewalAgainAfterTheRetryDelay()
+    {
+        FakeLoginClient login = new() { ExpiresIn = TimeSpan.FromMinutes(15) };
+        TimerClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+
+        login.FailuresLeft = 1;
+        clock.Advance(TimeSpan.FromMinutes(12));
+        await WaitUntil(() => login.Started == 2);
+        await WaitUntil(() => !provider.RenewalInFlight);
+        Assert.Equal("token-1", provider.CurrentToken);
+
+        clock.Advance(CamusTokenProvider.BackgroundRenewalRetryDelay);
+        await WaitUntil(() => provider.CurrentToken == "token-2");
+        Assert.Equal(3, login.Started);
+    }
+
+    [Fact]
+    public async Task TheTimerDoesNotLogInAfterALogout()
+    {
+        FakeLoginClient login = new() { ExpiresIn = TimeSpan.FromMinutes(15) };
+        TimerClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        await provider.LogoutAsync(default);
+
+        clock.Advance(TimeSpan.FromMinutes(12));
+        await Task.Delay(50);
+        Assert.False(provider.RenewalInFlight);
+        Assert.Equal(1, login.Started);
+    }
+
+    [Fact]
+    public async Task TheTimerRenewsAgainstTheConfiguredLifetimeWhenTheServerReportsNone()
+    {
+        FakeLoginClient login = new() { ExpiresIn = null };
+        TimerClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), TimeSpan.FromMinutes(10), clock);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+
+        clock.Advance(TimeSpan.FromMinutes(8));         // 80% of 10 min
+        await WaitUntil(() => provider.CurrentToken == "token-2");
+        Assert.Equal(2, login.Started);
+    }
+
     [Fact]
     public async Task InvalidateForcesAFreshLogin()
     {
@@ -785,5 +886,91 @@ public class TestAuthentication
         public override DateTimeOffset GetUtcNow() => utcNow;
 
         public void Advance(TimeSpan delta) => utcNow += delta;
+    }
+
+    /// <summary>
+    /// A clock whose timers fire only when <see cref="Advance"/> passes their due time. Each timer fires on
+    /// the thread that advances the clock, with the clock set to its due time. Periods are not supported:
+    /// the provider uses one-shot timers only.
+    /// </summary>
+    private sealed class TimerClock(DateTimeOffset now) : TimeProvider
+    {
+        private readonly object sync = new();
+        private readonly List<ManualTimer> timers = [];
+        private DateTimeOffset utcNow = now;
+
+        public override DateTimeOffset GetUtcNow()
+        {
+            lock (sync)
+                return utcNow;
+        }
+
+        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
+        {
+            ManualTimer timer = new(this, callback, state);
+
+            lock (sync)
+                timers.Add(timer);
+
+            timer.Change(dueTime, period);
+            return timer;
+        }
+
+        public void Advance(TimeSpan delta)
+        {
+            DateTimeOffset target;
+            lock (sync)
+                target = utcNow + delta;
+
+            while (true)
+            {
+                ManualTimer? next;
+                lock (sync)
+                {
+                    next = timers
+                        .Where(timer => timer.DueAt is { } due && due <= target)
+                        .OrderBy(timer => timer.DueAt)
+                        .FirstOrDefault();
+
+                    if (next is null)
+                    {
+                        utcNow = target;
+                        return;
+                    }
+
+                    utcNow = next.DueAt!.Value;
+                    next.DueAt = null;
+                }
+
+                next.Fire();
+            }
+        }
+
+        private sealed class ManualTimer(TimerClock clock, TimerCallback callback, object? state) : ITimer
+        {
+            public DateTimeOffset? DueAt { get; set; }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                lock (clock.sync)
+                    DueAt = dueTime == Timeout.InfiniteTimeSpan ? null : clock.utcNow + dueTime;
+
+                return true;
+            }
+
+            public void Fire() => callback(state);
+
+            public void Dispose()
+            {
+                lock (clock.sync)
+                    DueAt = null;
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
     }
 }

@@ -23,9 +23,13 @@ namespace CamusDB.Client.Auth;
 /// winner logs in and the rest observe its result instead of issuing their own login.</para>
 ///
 /// <para><b>Renewal.</b> The <c>/login</c> reply reports how long the token is good for. At 80% of that
-/// the provider starts one login in the background and keeps handing out the current token, so no
-/// statement waits for a login it does not need yet; a statement waits only when there is no token, or
-/// when the token reached 95% of its lifetime before a renewal succeeded. Against a server predating the
+/// a timer starts one login in the background, and the provider keeps handing out the current token, so
+/// no statement waits for a login it does not need yet; a statement waits only when there is no token, or
+/// when the token reached 95% of its lifetime before a renewal succeeded. The timer renews only a token
+/// that served a statement: a provider idle for a whole renewal interval lets its token expire, so a
+/// process does not keep logging in for a database it stopped using, and its next statement waits for
+/// one login. A statement that finds the token past its renewal point also starts the renewal, in case
+/// the timer is late. Against a server predating the
 /// field it falls back to its own conservative lifetime (<c>TokenLifetime=</c>, default 10 minutes
 /// against the server's 15-minute default <c>AccessTokenTtl</c>): it renews at 80% of that and never sends
 /// a token past it. That proactive renewal is the primary path;
@@ -161,6 +165,15 @@ internal sealed class CamusTokenProvider
     // UTC ticks before which no background renewal starts, after a failed one.
     private long renewalRetryAfterTicks;
 
+    // 1 when a statement took the cached token since the last successful login. The renewal timer renews
+    // only then, so an idle provider stops logging in.
+    private int usedSinceLogin;
+
+    // Fires at the renewal point of the current token, or after the retry delay when a renewal failed.
+    // Created on the first login and moved by every later one, under stateLock. Its state is a weak
+    // reference, so a pending timer does not keep an unshared provider alive.
+    private ITimer? renewalTimer;
+
     public CamusTokenProvider(
         CamusCredentials credentials,
         Func<ICamusLoginClient> resolveLoginClient,
@@ -228,6 +241,7 @@ internal sealed class CamusTokenProvider
             try
             {
                 string token = await LoginLockedAsync(current.User!, current.Password!, cancellationToken).ConfigureAwait(false);
+                MarkUsed();
                 CamusMetrics.RecordLogin(CamusMetrics.LoginMode.Blocking, errorType: null);
                 return token;
             }
@@ -284,10 +298,11 @@ internal sealed class CamusTokenProvider
         }
         catch (Exception ex)
         {
-            // The old token is still valid, so nothing has failed yet: statements keep sending it, and a later
-            // statement tries again after the delay. If the token expires first, the next statement logs in
-            // itself and surfaces the error.
+            // The old token is still valid, so nothing has failed yet: statements keep sending it, and the timer
+            // or a later statement tries again after the delay. If the token expires first, the next statement
+            // logs in itself and surfaces the error.
             Interlocked.Exchange(ref renewalRetryAfterTicks, (clock.GetUtcNow() + BackgroundRenewalRetryDelay).UtcTicks);
+            ScheduleRenewal(BackgroundRenewalRetryDelay);
             CamusMetrics.RecordLogin(CamusMetrics.LoginMode.Background, (ex as CamusException)?.Code ?? ex.GetType().FullName);
         }
         finally
@@ -330,6 +345,7 @@ internal sealed class CamusTokenProvider
             try
             {
                 string token = await LoginLockedAsync(user, password, cancellationToken).ConfigureAwait(false);
+                MarkUsed();
                 CamusMetrics.RecordLogin(CamusMetrics.LoginMode.Explicit, errorType: null);
                 return token;
             }
@@ -403,7 +419,76 @@ internal sealed class CamusTokenProvider
         lock (stateLock)
             Volatile.Write(ref state, state with { Token = minted.Token, RenewAfter = requestedAt + renewAfter, ExpiresAt = requestedAt + expiresAfter });
 
+        // The new token has served no statement yet. A caller that waited for this login marks it itself.
+        Volatile.Write(ref usedSinceLogin, 0);
+
+        ScheduleRenewal(requestedAt + renewAfter - clock.GetUtcNow());
+
         return minted.Token;
+    }
+
+    /// <summary>
+    /// Sets the renewal timer to fire once after <paramref name="dueIn"/>, replacing any earlier schedule.
+    /// The timer is created without the caller's execution context: the first one is created inside the
+    /// statement that waited for the first login, and must not carry that statement's trace.
+    /// </summary>
+    private void ScheduleRenewal(TimeSpan dueIn)
+    {
+        if (dueIn < TimeSpan.Zero)
+            dueIn = TimeSpan.Zero;
+
+        lock (stateLock)
+        {
+            if (renewalTimer is not null)
+            {
+                renewalTimer.Change(dueIn, Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            if (ExecutionContext.IsFlowSuppressed())
+            {
+                renewalTimer = clock.CreateTimer(OnRenewalTimer, new WeakReference<CamusTokenProvider>(this), dueIn, Timeout.InfiniteTimeSpan);
+                return;
+            }
+
+            using (ExecutionContext.SuppressFlow())
+                renewalTimer = clock.CreateTimer(OnRenewalTimer, new WeakReference<CamusTokenProvider>(this), dueIn, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private static void OnRenewalTimer(object? target)
+    {
+        if (target is WeakReference<CamusTokenProvider> weak && weak.TryGetTarget(out CamusTokenProvider? provider))
+            provider.RenewOnTimer();
+    }
+
+    /// <summary>
+    /// Starts the background renewal of the current token when the timer fires. It does nothing when there is
+    /// no token to renew (a logout or an invalidation discarded it), when the token already expired (the next
+    /// statement logs in itself), or when no statement took the token since it was minted (the provider is
+    /// idle, and the token is left to expire).
+    /// </summary>
+    private void RenewOnTimer()
+    {
+        AuthState snapshot = Volatile.Read(ref state);
+
+        if (snapshot.Token is null || !snapshot.Credentials.CanRenew)
+            return;
+
+        if (Volatile.Read(ref usedSinceLogin) == 0)
+            return;
+
+        if (clock.GetUtcNow() >= snapshot.ExpiresAt)
+            return;
+
+        StartBackgroundRenewal(snapshot);
+    }
+
+    // Read first, so the statements that share a token do not all write the same cache line.
+    private void MarkUsed()
+    {
+        if (Volatile.Read(ref usedSinceLogin) == 0)
+            Volatile.Write(ref usedSinceLogin, 1);
     }
 
     private static TimeSpan Jitter(TimeSpan delay) =>
@@ -460,6 +545,8 @@ internal sealed class CamusTokenProvider
             {
                 if (now >= snapshot.RenewAfter && snapshot.Credentials.CanRenew)
                     StartBackgroundRenewal(snapshot);
+
+                MarkUsed();
 
                 cached = snapshot.Token;
                 return true;
