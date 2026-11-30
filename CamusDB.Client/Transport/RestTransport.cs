@@ -339,7 +339,8 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
 
             CamusExecuteDDLResponse? response = JsonSerializer.Deserialize(responseBytes, CamusJsonSerializerContext.Default.CamusExecuteDDLResponse);
 
-            return new DdlTransportResult(response?.Status == "ok", DdlTransportResult.WarningOf(response?.Warning));
+            return new DdlTransportResult(
+                response?.Status == "ok", DdlTransportResult.WarningOf(response?.Warning), response?.Rows ?? 0);
         }
         catch (FlurlHttpException ex)
         {

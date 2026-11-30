@@ -768,7 +768,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             ObserveToken(reply.CausalTokenN, reply.CausalTokenL, reply.CausalTokenC);
 
             // A DDL reply with no error means success; the gRPC path surfaces failure as an RpcException.
-            return new DdlTransportResult(success: true, DdlTransportResult.WarningOf(reply.Warning));
+            return new DdlTransportResult(success: true, DdlTransportResult.WarningOf(reply.Warning), reply.AffectedRows);
         }
         catch (RpcException ex)
         {

@@ -144,6 +144,21 @@ await using CamusDataReader reader = await settle.ExecuteReaderAsync();
 
 Full rules: `docs/common-table-expressions.md` and `docs/update-from-delete-using.md` in the server repository.
 
+## CREATE TABLE … AS SELECT
+
+`CREATE TABLE … AS SELECT` creates a table and copies rows into it. The server reports the copied rows.
+
+```csharp
+await using CamusCommand copy = connection.CreateCamusCommand(
+    "CREATE TABLE orders_2025 AS SELECT * FROM orders WHERE created_at < '2026-01-01'");
+
+int copied = await copy.ExecuteNonQueryAsync(); // the copied rows
+```
+
+- `ExecuteNonQueryAsync` returns the copied rows. For every other DDL statement it returns `0`.
+- `ExecuteDDLAsync` returns only whether the statement succeeded. Read the count from `CamusCommand.LastRecordsAffected` after it.
+- `LastRecordsAffected` is the count of the most recent statement of the command: also of `ExecuteNonQueryAsync` and of a reader over an `INSERT`, `UPDATE` or `DELETE`. It is `-1` before the first statement, after a query, and after a statement that fails.
+
 ## Warnings
 
 The server sends a warning with a statement that succeeded but that you should look at twice. Today it does this for a time-travel copy that copied no rows: an `INSERT … SELECT … AS OF SYSTEM TIME` or a `CREATE TABLE … AS SELECT … AS OF SYSTEM TIME`. The history at that snapshot can be reclaimed already, and then the copy finds nothing.

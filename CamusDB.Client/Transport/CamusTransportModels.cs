@@ -181,15 +181,21 @@ internal sealed class NonQueryTransportResult(
 }
 
 /// <summary>
-/// The result of a DDL statement: whether the server reported success, and the warning it sent with
-/// the statement, or null. Today the server sends a warning for a <c>CREATE TABLE … AS SELECT … AS OF
-/// SYSTEM TIME</c> that copied no rows. See <see cref="NonQueryTransportResult.Warning"/>.
+/// The result of a DDL statement: whether the server reported success, the rows the statement wrote,
+/// and the warning it sent with the statement, or null. Today the server sends a warning for a
+/// <c>CREATE TABLE … AS SELECT … AS OF SYSTEM TIME</c> that copied no rows. See
+/// <see cref="NonQueryTransportResult.Warning"/>.
 /// </summary>
-internal sealed class DdlTransportResult(bool success, string? warning = null)
+internal sealed class DdlTransportResult(bool success, string? warning = null, int affectedRows = 0)
 {
     public bool Success { get; } = success;
 
     public string? Warning { get; } = warning;
+
+    /// <summary>The rows the statement wrote: the copied rows of a <c>CREATE TABLE … AS SELECT</c>, and
+    /// zero for every other DDL statement, which writes no rows. <c>DdlReply.affected_rows</c> over gRPC,
+    /// <c>rows</c> over REST.</summary>
+    public int AffectedRows { get; } = affectedRows;
 
     /// <summary>The server's warning field, with an empty value read as no warning: proto3 sends an
     /// unset string as empty.</summary>
