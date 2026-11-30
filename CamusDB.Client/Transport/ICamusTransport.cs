@@ -73,8 +73,9 @@ internal interface ICamusTransport
     /// </summary>
     Task<int> InsertAsync(TransportInsertRequest request, CancellationToken cancellationToken);
 
-    /// <summary>Runs a DDL statement (<c>CREATE</c>/<c>ALTER</c>/<c>DROP TABLE</c>, indexes). Returns success.</summary>
-    Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken);
+    /// <summary>Runs a DDL statement (<c>CREATE</c>/<c>ALTER</c>/<c>DROP TABLE</c>, indexes). Returns success,
+    /// and the warning the server sent with the statement, if any.</summary>
+    Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken);
 
     /// <summary>
     /// Registers <paramref name="sql"/> as a prepared statement and returns the placeholder names in

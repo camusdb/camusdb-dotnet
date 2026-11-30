@@ -965,7 +965,8 @@ internal sealed class GrpcBatcher : IAsyncDisposable
                     new BatchCausalToken(resp.NonQuery.CausalTokenN, resp.NonQuery.CausalTokenL, resp.NonQuery.CausalTokenC),
                     resp.NonQuery.Routing,
                     resp.NonQuery.ReturningSchema,
-                    resp.NonQuery.ReturningRows));
+                    resp.NonQuery.ReturningRows,
+                    DdlTransportResult.WarningOf(resp.NonQuery.Warning)));
                 break;
             case BatchExecuteResponse.PayloadOneofCase.StartReply:
                 Complete(op, resp.StartReply);

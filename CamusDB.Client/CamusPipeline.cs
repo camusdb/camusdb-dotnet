@@ -291,8 +291,8 @@ public sealed class CamusPipeline
                 else if (outcome.NonQuery is { } written)
                 {
                     Reader.TrySetResult(written.Returning is { } returning
-                        ? new CamusDataReader(CamusRowSource.Buffered(returning, written.AffectedRows))
-                        : new CamusDataReader(written.AffectedRows));
+                        ? new CamusDataReader(CamusRowSource.Buffered(returning, written.AffectedRows)) { Warning = written.Warning }
+                        : new CamusDataReader(written.AffectedRows) { Warning = written.Warning });
                 }
                 else
                 {

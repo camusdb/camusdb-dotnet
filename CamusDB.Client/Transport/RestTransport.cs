@@ -252,7 +252,8 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
                 ? CamusResultSet.FromWire(columns, response.ReturningRows ?? default)
                 : null;
 
-            return new NonQueryTransportResult(response.Rows, CamusRoutingAdvice.FromResponse(response.Routing), returning);
+            return new NonQueryTransportResult(
+                response.Rows, CamusRoutingAdvice.FromResponse(response.Routing), returning, DdlTransportResult.WarningOf(response.Warning));
         }
         catch (FlurlHttpException ex)
         {
@@ -306,7 +307,7 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
         }
     }
 
-    public async Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+    public async Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
     {
         string endpoint = request.Endpoint;
 
@@ -338,7 +339,7 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
 
             CamusExecuteDDLResponse? response = JsonSerializer.Deserialize(responseBytes, CamusJsonSerializerContext.Default.CamusExecuteDDLResponse);
 
-            return response?.Status == "ok";
+            return new DdlTransportResult(response?.Status == "ok", DdlTransportResult.WarningOf(response?.Warning));
         }
         catch (FlurlHttpException ex)
         {
@@ -437,7 +438,7 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
             TimeoutSeconds = timeoutSeconds
         };
 
-        if (!await ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false))
+        if (!(await ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false)).Success)
             throw new CamusException("CADB0000", "Create branch database failed");
     }
 

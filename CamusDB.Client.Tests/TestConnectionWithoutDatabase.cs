@@ -311,10 +311,10 @@ public class TestConnectionWithoutDatabase
             return Task.FromResult(1);
         }
 
-        public Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+        public Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
         {
             Record(request.Database);
-            return Task.FromResult(true);
+            return Task.FromResult(new DdlTransportResult(success: true));
         }
 
         public Task<PreparedStatementInfo> PrepareAsync(string endpoint, string database, string sql, int timeoutSeconds, CancellationToken cancellationToken)

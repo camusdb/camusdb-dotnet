@@ -467,8 +467,8 @@ public sealed class TestTelemetry : IDisposable
         public Task<int> InsertAsync(TransportInsertRequest request, CancellationToken cancellationToken)
             => Task.FromResult(1);
 
-        public Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
-            => Task.FromResult(true);
+        public Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+            => Task.FromResult(new DdlTransportResult(success: true));
 
         public Task<PreparedStatementInfo> PrepareAsync(string endpoint, string database, string sql, int timeoutSeconds, CancellationToken cancellationToken)
         {

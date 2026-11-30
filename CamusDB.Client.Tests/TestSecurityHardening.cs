@@ -364,7 +364,7 @@ public class TestSecurityHardening
         public Task<int> InsertAsync(TransportInsertRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
-        public Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+        public Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
         public Task<PreparedStatementInfo> PrepareAsync(string endpoint, string database, string sql, int timeoutSeconds, CancellationToken cancellationToken)

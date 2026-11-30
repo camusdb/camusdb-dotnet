@@ -82,6 +82,20 @@ public class CamusCommand : DbCommand, ICloneable
     /// </summary>
     public CamusRoutingAdvice? LastRoutingAdvice { get; private set; }
 
+    /// <summary>
+    /// The warning the server sent with the most recent statement executed through this command, or
+    /// <see langword="null"/>. The server sends one with a statement that succeeded but that the caller
+    /// should look at twice. Today that is a time-travel copy that copied no rows: an
+    /// <c>INSERT … SELECT … AS OF SYSTEM TIME</c> or a <c>CREATE TABLE … AS SELECT … AS OF SYSTEM TIME</c>.
+    /// The history at that snapshot can be reclaimed already, and then the copy finds nothing.
+    ///
+    /// <para>Set by <see cref="ExecuteNonQueryAsync(CancellationToken)"/>,
+    /// <see cref="ExecuteDDLAsync(CancellationToken)"/> and a reader over an <c>INSERT</c>, <c>UPDATE</c> or
+    /// <c>DELETE</c>, which also has it as <see cref="CamusDataReader.Warning"/>. Null after a query, and
+    /// after a statement that failed.</para>
+    /// </summary>
+    public string? LastWarning { get; private set; }
+
     [AllowNull]
     public override string CommandText { get; set; } = "";
 
@@ -907,6 +921,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// <inheritdoc cref="ExecuteStreamReaderAsync()"/>
     public async Task<CamusDataReader> ExecuteStreamReaderAsync(CancellationToken cancellationToken)
     {
+        LastWarning = null;
+
         bool writeReturning = IsWriteReturning(StatementText);
         if (!writeReturning && IsDmlStatement(StatementText))
             return await ExecuteDmlAsReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -967,6 +983,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// <inheritdoc />
     protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
+        LastWarning = null;
+
         if (IsDmlStatement(StatementText))
             return await ExecuteDmlAsReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -1056,9 +1074,9 @@ public class CamusCommand : DbCommand, ICloneable
             await ExecuteNonQueryCoreAsync(discardReturningRows: false, cancellationToken).ConfigureAwait(false);
 
         if (result.Returning is { } returning)
-            return new CamusDataReader(CamusRowSource.Buffered(returning, result.AffectedRows));
+            return new CamusDataReader(CamusRowSource.Buffered(returning, result.AffectedRows)) { Warning = result.Warning };
 
-        return new CamusDataReader(result.AffectedRows);
+        return new CamusDataReader(result.AffectedRows) { Warning = result.Warning };
     }
 
     /// <summary>
@@ -1074,6 +1092,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// </summary>
     private async Task<NonQueryTransportResult> ExecuteNonQueryCoreAsync(bool discardReturningRows, CancellationToken cancellationToken)
     {
+        LastWarning = null;
+
         CamusOperation? operation = StartOperation();
         try
         {
@@ -1100,6 +1120,7 @@ public class CamusCommand : DbCommand, ICloneable
             NonQueryTransportResult result = await builder.GetTransport().ExecuteNonQueryAsync(request, cancellationToken).ConfigureAwait(false);
 
             LastRoutingAdvice = result.Routing;
+            LastWarning = result.Warning;
             router?.Learn(request.Database, request.Sql, CamusRouteOpKind.NonQuery, result.Routing, observedRevision);
 
             operation?.Complete();
@@ -1160,6 +1181,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// <inheritdoc />
     public async Task<bool> ExecuteDDLAsync(CancellationToken cancellationToken)
     {
+        LastWarning = null;
+
         if (transaction is not null && RunsInOwnTransaction(StatementText))
             throw new CamusException(
                 "CADB0538",
@@ -1185,10 +1208,12 @@ public class CamusCommand : DbCommand, ICloneable
                 TimeoutSeconds = CommandTimeout,
             };
 
-            bool success = await builder.GetTransport().ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false);
+            DdlTransportResult result = await builder.GetTransport().ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false);
+
+            LastWarning = result.Warning;
 
             operation?.Complete();
-            return success;
+            return result.Success;
         }
         catch (Exception ex) when (CamusOperation.Fail(operation, ex))
         {

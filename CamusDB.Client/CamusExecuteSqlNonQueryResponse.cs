@@ -19,6 +19,11 @@ internal sealed class CamusExecuteSqlNonQueryResponse
     [JsonPropertyName("rows")]
     public int Rows { get; set; }
 
+    /// <summary>The warning of a statement that succeeded, or null. See
+    /// <see cref="NonQueryTransportResult.Warning"/>.</summary>
+    [JsonPropertyName("warning")]
+    public string? Warning { get; set; }
+
     /// <summary>Advisory routing metadata — absent unless the request negotiated it
     /// (<c>routingAcceptVersion = 1</c>) and the statement produced advice.</summary>
     [JsonPropertyName("routing")]

@@ -156,9 +156,16 @@ internal sealed class QueryTransportResult(
 /// metadata has somewhere to travel without a second channel.
 /// </summary>
 internal sealed class NonQueryTransportResult(
-    int affectedRows, CamusRoutingAdvice? routing = null, CamusResultSet? returning = null)
+    int affectedRows, CamusRoutingAdvice? routing = null, CamusResultSet? returning = null, string? warning = null)
 {
     public int AffectedRows { get; } = affectedRows;
+
+    /// <summary>
+    /// The warning the server sent with a statement that succeeded, or null. Today the server sends one
+    /// for a time-travel copy (<c>INSERT … SELECT … AS OF SYSTEM TIME</c>) that inserted no rows: the
+    /// history at that snapshot can be reclaimed already. See <see cref="CamusCommand.LastWarning"/>.
+    /// </summary>
+    public string? Warning { get; } = warning;
 
     /// <inheritdoc cref="QueryTransportResult.Routing"/>
     public CamusRoutingAdvice? Routing { get; } = routing;
@@ -171,6 +178,22 @@ internal sealed class NonQueryTransportResult(
     /// null, with no rows, when the statement wrote no rows.
     /// </summary>
     public CamusResultSet? Returning { get; } = returning;
+}
+
+/// <summary>
+/// The result of a DDL statement: whether the server reported success, and the warning it sent with
+/// the statement, or null. Today the server sends a warning for a <c>CREATE TABLE … AS SELECT … AS OF
+/// SYSTEM TIME</c> that copied no rows. See <see cref="NonQueryTransportResult.Warning"/>.
+/// </summary>
+internal sealed class DdlTransportResult(bool success, string? warning = null)
+{
+    public bool Success { get; } = success;
+
+    public string? Warning { get; } = warning;
+
+    /// <summary>The server's warning field, with an empty value read as no warning: proto3 sends an
+    /// unset string as empty.</summary>
+    public static string? WarningOf(string? field) => string.IsNullOrEmpty(field) ? null : field;
 }
 
 /// <summary>What one pipelined statement produces: a result set, or an affected-row count.</summary>
