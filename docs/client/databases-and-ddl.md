@@ -13,6 +13,29 @@ await connection.CreateDatabaseAsync("otherdb", ifNotExists: true);
 await connection.DropDatabaseAsync("otherdb");
 ```
 
+### Admin connection without a database
+
+A connection that only creates, branches, drops or lists databases by name does not need `Database`. `OpenAsync` needs only `Endpoint`:
+
+```csharp
+await using CamusConnection admin = new(new CamusConnectionStringBuilder("Endpoint=http://localhost:5095"));
+await admin.OpenAsync();
+
+await admin.CreateDatabaseAsync("questline", ifNotExists: true);
+await admin.CreateBranchDatabaseAsync(branchName: "questline_pr_12", sourceDatabaseName: "questline");
+await admin.DropDatabaseAsync("questline_pr_12");
+```
+
+On such a connection, ping, node stats and backups also work. These calls throw `CADB0000` "Database is required" before the client sends anything:
+
+- a statement (`ExecuteReaderAsync`, `ExecuteNonQueryAsync`, `ExecuteDDLAsync`, `PrepareAsync`, an insert command),
+- `BeginTransactionAsync`, and so a pipeline,
+- `CreateDatabaseAsync()` and `DropDatabaseAsync()` with no name.
+
+`ChangeDatabase("name")` sets the database on the open connection. After that, the statements work.
+
+Up to client 0.19.5, `OpenAsync` threw `CADB0000` "Database is required" without `Database`. Admin code had to name some database, which the admin calls did not use.
+
 ## Ping
 
 Returns `1` if up, else `0`; throws if unreachable.

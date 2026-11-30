@@ -148,7 +148,7 @@ public sealed class CamusPipeline
                 await pending.ConfigureAwait(false);
 
             string endpoint = transaction.Endpoint ?? ChooseEndpoint(batch);
-            string database = builder.Config["Database"];
+            string database = builder.GetDatabase();
             operation?.SetEndpoint(endpoint);
 
             // Each statement's route entry is read before the exchange, pinned or not, for the same
@@ -246,7 +246,7 @@ public sealed class CamusPipeline
         if (builder.Router is { } router && batch.Length > 0)
         {
             CamusRouteOpKind kind = batch[0].Command.PipelineRouteKind(batch[0].AsReader);
-            if (router.SelectEndpoint(builder.Config["Database"], batch[0].Command.StatementText, kind, out _) is { } learned)
+            if (router.SelectEndpoint(builder.GetDatabase(), batch[0].Command.StatementText, kind, out _) is { } learned)
                 return learned;
         }
 

@@ -226,6 +226,16 @@ public sealed class CamusConnection : DbConnection
         state = ConnectionState.Closed;
     }
 
+    /// <summary>
+    /// Opens the connection. It contacts no server, and it needs only <c>Endpoint=</c>.
+    ///
+    /// <para><c>Database=</c> is optional here. A connection without it can create, branch, drop and list
+    /// databases by name, ping, read node stats and run backups. A statement, a transaction, a pipeline,
+    /// and <see cref="CreateDatabaseAsync(bool, CancellationToken)"/> or
+    /// <see cref="DropDatabaseAsync(CancellationToken)"/> with no name throw <c>CADB0000</c>
+    /// "Database is required" on such a connection.</para>
+    /// </summary>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no endpoint.</exception>
     public override void Open()
     {
         if (State == ConnectionState.Open)
@@ -233,9 +243,6 @@ public sealed class CamusConnection : DbConnection
 
         if (!builder.Config.ContainsKey("Endpoint"))
             throw new CamusException("CADB0000", "Endpoint is required");
-
-        if (!builder.Config.ContainsKey("Database"))
-            throw new CamusException("CADB0000", "Database is required");
 
         state = ConnectionState.Open;
     }
@@ -289,7 +296,7 @@ public sealed class CamusConnection : DbConnection
 
     private async Task<CamusTransaction> BeginTransactionImplAsync(CamusTransactionOptions? options, CancellationToken cancellationToken)
     {
-        string database = builder.Config["Database"];
+        string database = builder.GetDatabase();
         CamusTransactionOptions effective = ResolveTransactionOptions(options);
         CamusStatementRouter? router = builder.Router;
 
@@ -378,8 +385,10 @@ public sealed class CamusConnection : DbConnection
         await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>Creates the database that this connection string names (<c>Database=</c>).</summary>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
     public Task CreateDatabaseAsync(bool ifNotExists = false, CancellationToken cancellationToken = default)
-        => CreateDatabaseWithRetryAsync(Database, ifNotExists, cancellationToken);
+        => CreateDatabaseWithRetryAsync(builder.GetDatabase(), ifNotExists, cancellationToken);
 
     public Task CreateDatabaseAsync(string databaseName, bool ifNotExists = false, CancellationToken cancellationToken = default)
         => CreateDatabaseWithRetryAsync(databaseName, ifNotExists, cancellationToken);
@@ -438,8 +447,10 @@ public sealed class CamusConnection : DbConnection
             .ConfigureAwait(false);
     }
 
+    /// <summary>Drops the database that this connection string names (<c>Database=</c>).</summary>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
     public Task DropDatabaseAsync(CancellationToken cancellationToken = default)
-        => DropDatabaseImplAsync(Database, cancellationToken);
+        => DropDatabaseImplAsync(builder.GetDatabase(), cancellationToken);
 
     public Task DropDatabaseAsync(string databaseName, CancellationToken cancellationToken = default)
         => DropDatabaseImplAsync(databaseName, cancellationToken);

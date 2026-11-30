@@ -752,6 +752,24 @@ public class CamusConnectionStringBuilder
     internal string GetEndpoint() => EndpointPool.GetNextEndpoint();
 
     /// <summary>
+    /// The database this connection string names (<c>Database=</c>), for a call that runs against one
+    /// database: a statement, a transaction, a pipeline, or <c>CreateDatabaseAsync</c> and
+    /// <c>DropDatabaseAsync</c> with no name.
+    ///
+    /// <para>Opening a connection does not read it, so an admin connection that only creates, branches or
+    /// drops databases by name leaves it out. <see cref="CamusConnection.Open"/> used to refuse such a
+    /// connection, so admin code had to carry the name of some other database that the call never used.</para>
+    /// </summary>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
+    internal string GetDatabase()
+    {
+        if (Config.TryGetValue("Database", out string? database) && !string.IsNullOrWhiteSpace(database))
+            return database;
+
+        throw new CamusException("CADB0000", "Database is required");
+    }
+
+    /// <summary>
     /// The rotation this connection string draws from, shared with every other connection string carrying
     /// the same <c>Endpoint=</c> list. Sharing is what makes the rotation and the endpoint health it
     /// depends on mean anything under EF Core, which rebuilds the builder per connection — see

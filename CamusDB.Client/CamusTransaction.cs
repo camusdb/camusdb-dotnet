@@ -182,7 +182,7 @@ public class CamusTransaction : DbTransaction
             operation?.SetEndpoint(target);
 
             StartTransactionResult result = await builder.GetTransport()
-                .StartTransactionAsync(target, builder.Config["Database"], Options, builder.CommandTimeout, cancellationToken)
+                .StartTransactionAsync(target, builder.GetDatabase(), Options, builder.CommandTimeout, cancellationToken)
                 .ConfigureAwait(false);
 
             Seat(result, target);
@@ -338,7 +338,7 @@ public class CamusTransaction : DbTransaction
                     // Only the attempt that answers sets the value: a CADB0509 attempt throws before
                     // this line, and the retry on the same handle reports the commit that landed.
                     CamusHlcTimestamp? commitTimestamp = await builder.GetTransport()
-                        .FinalizeTransactionAsync(commit, target, builder.Config["Database"], txnIdPT, txnIdCounter, StreamSlot, builder.CommandTimeout, cancellationToken)
+                        .FinalizeTransactionAsync(commit, target, builder.GetDatabase(), txnIdPT, txnIdCounter, StreamSlot, builder.CommandTimeout, cancellationToken)
                         .ConfigureAwait(false);
                     if (commit)
                         CommitTimestamp = commitTimestamp;
@@ -349,7 +349,7 @@ public class CamusTransaction : DbTransaction
                 catch (CamusException ex)
                     when (ex.Code == SerializableRetryHelper.FinalizeUnresolvedCode && attempt < MaxFinalizeAttempts)
                 {
-                    CamusMetrics.RecordRetry(CamusMetrics.RetryKind.Finalize, ex.Code, builder.Config["Database"], commit ? "COMMIT" : "ROLLBACK");
+                    CamusMetrics.RecordRetry(CamusMetrics.RetryKind.Finalize, ex.Code, builder.GetDatabase(), commit ? "COMMIT" : "ROLLBACK");
                     await Task.Delay(ComputeFinalizeDelay(attempt), cancellationToken).ConfigureAwait(false);
                 }
             }

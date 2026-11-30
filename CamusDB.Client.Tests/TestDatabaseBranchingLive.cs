@@ -22,7 +22,7 @@ public class TestDatabaseBranchingLive
 
     private static bool Authenticated => !string.IsNullOrEmpty(User) && !string.IsNullOrEmpty(Password);
 
-    private static string ConnString(string protocol, string database, string? user = null, string? password = null)
+    private static string ConnString(string protocol, string? database, string? user = null, string? password = null)
     {
         string endpoint = protocol == "grpc"
             ? $"Endpoint={Environment.GetEnvironmentVariable("CAMUSDB_TEST_GRPC_ENDPOINT") ?? "http://localhost:5096"};Protocol=grpc"
@@ -35,10 +35,12 @@ public class TestDatabaseBranchingLive
             ? $";User={user};Password={password}"
             : "";
 
-        return $"{endpoint};Database={database}{credentials}";
+        string databaseKey = database is null ? "" : $";Database={database}";
+
+        return $"{endpoint}{databaseKey}{credentials}";
     }
 
-    private static async Task<CamusConnection> OpenAsync(string protocol, string database, string? user = null, string? password = null)
+    private static async Task<CamusConnection> OpenAsync(string protocol, string? database, string? user = null, string? password = null)
     {
         CamusConnection connection = new(new CamusConnectionStringBuilder(ConnString(protocol, database, user, password)));
         await connection.OpenAsync();
@@ -107,6 +109,41 @@ public class TestDatabaseBranchingLive
         finally
         {
             await DropAsync(protocol, branch, source);
+        }
+    }
+
+    // The connection string names no database: an admin connection opens with Endpoint= alone.
+    [Theory]
+    [InlineData("rest")]
+    [InlineData("grpc")]
+    public async Task AnAdminConnectionWithoutADatabaseCreatesBranchesAndDrops(string protocol)
+    {
+        if (!Enabled)
+            return;
+
+        string source = await CreateSourceAsync(protocol);
+        string branch = NewName("brb");
+        string other = NewName("bro");
+
+        try
+        {
+            await using CamusConnection admin = await OpenAsync(protocol, database: null);
+
+            await admin.CreateBranchDatabaseAsync(branch, source);
+            await admin.CreateDatabaseAsync(other);
+
+            Assert.Contains(await admin.ShowBranchesAsync(source), row => row.Database == branch);
+
+            await using CamusCommand select = admin.CreateCamusCommand("SELECT name FROM items WHERE id = 1");
+            CamusException ex = await Assert.ThrowsAsync<CamusException>(() => select.ExecuteScalarAsync());
+            Assert.Equal("CADB0000", ex.Code);
+            Assert.Equal("Database is required", ex.Message);
+
+            await admin.DropDatabaseAsync(other);
+        }
+        finally
+        {
+            await DropAsync(protocol, other, branch, source);
         }
     }
 
