@@ -14,8 +14,9 @@ namespace CamusDB.Client.Tests;
 /// A connection string with <c>Endpoint=</c> and no <c>Database=</c>. Open used to refuse it with
 /// <c>CADB0000</c> "Database is required", so admin code that only creates, branches or drops databases
 /// by name had to name some other database that the call never used. Now the connection opens, the
-/// admin calls work, and a call that runs against one database throws the same error before the
-/// transport sends anything.
+/// admin calls work, and a typed call that runs against one database throws the same error before the
+/// transport sends anything. A SQL statement goes with an empty database, because only the server knows
+/// whether it needs one: SHOW DATABASES, CREATE DATABASE and GRANT need none.
 /// </summary>
 public class TestConnectionWithoutDatabase
 {
@@ -83,22 +84,70 @@ public class TestConnectionWithoutDatabase
 
     public static TheoryData<string, string> DatabaseCalls => new()
     {
+        { $"Endpoint={Endpoint}", "insert" },
+        { $"Endpoint={Endpoint}", "transaction" },
+        { $"Endpoint={Endpoint}", "create" },
+        { $"Endpoint={Endpoint}", "drop" },
+        { $"Endpoint={Endpoint};Database= ", "transaction" },
+        { $"Endpoint={Endpoint};Database=", "insert" },
+        { TwoNodes, "transaction" },
+    };
+
+    // The SQL statements. Client 0.19.6 refused each of them, so a SQL shell could not run SHOW
+    // DATABASES, CREATE DATABASE or GRANT on its connection with no database.
+    public static TheoryData<string, string> StatementCalls => new()
+    {
         { $"Endpoint={Endpoint}", "query" },
         { $"Endpoint={Endpoint}", "stream" },
         { $"Endpoint={Endpoint}", "nonquery" },
         { $"Endpoint={Endpoint}", "scalar" },
         { $"Endpoint={Endpoint}", "ddl" },
-        { $"Endpoint={Endpoint}", "insert" },
         { $"Endpoint={Endpoint}", "prepare" },
-        { $"Endpoint={Endpoint}", "transaction" },
-        { $"Endpoint={Endpoint}", "create" },
-        { $"Endpoint={Endpoint}", "drop" },
         { $"Endpoint={Endpoint};Database=", "query" },
-        { $"Endpoint={Endpoint};Database= ", "transaction" },
+        { $"Endpoint={Endpoint};Database= ", "ddl" },
         { TwoNodes, "query" },
         { TwoNodes, "nonquery" },
-        { TwoNodes, "transaction" },
     };
+
+    [Theory]
+    [MemberData(nameof(StatementCalls))]
+    public async Task AStatementGoesWithAnEmptyDatabase(string connectionString, string call)
+    {
+        (CamusConnection connection, RecordingTransport transport) = Connect(connectionString);
+        await connection.OpenAsync();
+
+        await RunAsync(connection, call);
+
+        Assert.True(transport.Calls > 0);
+        Assert.Equal("", transport.LastDatabase);
+    }
+
+    // The statements that a SQL shell sends on its connection with no database.
+    [Theory]
+    [InlineData("SHOW DATABASES", true)]
+    [InlineData("SHOW USERS", true)]
+    [InlineData("CREATE DATABASE questline", false)]
+    [InlineData("GRANT SELECT ON questline.* TO app", false)]
+    [InlineData("SET CLUSTER SETTING max_recursive_cte_iterations = 0", false)]
+    public async Task AServerLevelStatementRunsWithoutADatabase(string sql, bool query)
+    {
+        (CamusConnection connection, RecordingTransport transport) = Connect($"Endpoint={Endpoint}");
+        await connection.OpenAsync();
+
+        using CamusCommand command = connection.CreateCamusCommand(sql);
+
+        if (query)
+        {
+            await using CamusDataReader reader = await command.ExecuteReaderAsync();
+        }
+        else
+        {
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Assert.Equal(1, transport.Calls);
+        Assert.Equal("", transport.LastDatabase);
+    }
 
     [Theory]
     [MemberData(nameof(DatabaseCalls))]

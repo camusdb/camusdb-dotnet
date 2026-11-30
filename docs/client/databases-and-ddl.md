@@ -26,13 +26,17 @@ await admin.CreateBranchDatabaseAsync(branchName: "questline_pr_12", sourceDatab
 await admin.DropDatabaseAsync("questline_pr_12");
 ```
 
-On such a connection, ping, node stats and backups also work. These calls throw `CADB0000` "Database is required" before the client sends anything:
+On such a connection, ping, node stats and backups also work. A SQL statement goes with no database (`ExecuteReaderAsync`, `ExecuteNonQueryAsync`, `ExecuteDDLAsync`, `PrepareAsync`). The server decides: a statement that needs no database runs, such as `SHOW DATABASES`, `CREATE DATABASE`, `GRANT` or `SET CLUSTER SETTING`, and the server refuses a statement that reads a table with `CADB0400` "DatabaseName is required".
 
-- a statement (`ExecuteReaderAsync`, `ExecuteNonQueryAsync`, `ExecuteDDLAsync`, `PrepareAsync`, an insert command),
+These calls always need a database. They throw `CADB0000` "Database is required" before the client sends anything:
+
+- an insert command,
 - `BeginTransactionAsync`, and so a pipeline,
 - `CreateDatabaseAsync()` and `DropDatabaseAsync()` with no name.
 
-`ChangeDatabase("name")` sets the database on the open connection. After that, the statements work.
+`ChangeDatabase("name")` sets the database on the open connection. After that, the statements of that database work.
+
+Client 0.19.6 also refused each SQL statement on such a connection. Client 0.19.7 sends it.
 
 Up to client 0.19.5, `OpenAsync` threw `CADB0000` "Database is required" without `Database`. Admin code had to name some database, which the admin calls did not use.
 

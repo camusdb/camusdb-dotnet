@@ -236,7 +236,7 @@ public class CamusCommand : DbCommand, ICloneable
 
             // Consulted even when the pin is already set: the observed revision is what lets the reply's
             // advice refresh the route conditionally instead of losing to the entry it would refresh.
-            string? learned = router.SelectEndpoint(builder.GetDatabase(), GetRequestTarget(), kind, out long observed);
+            string? learned = router.SelectEndpoint(builder.GetStatementDatabase(), GetRequestTarget(), kind, out long observed);
             string pinned = await transaction.EnsureStartedAsync(learned, cancellationToken).ConfigureAwait(false);
             return (pinned, router, observed);
         }
@@ -244,7 +244,7 @@ public class CamusCommand : DbCommand, ICloneable
         if (router is null)
             return (builder.GetEndpoint(), null, 0);
 
-        string? route = router.SelectEndpoint(builder.GetDatabase(), GetRequestTarget(), kind, out long revision);
+        string? route = router.SelectEndpoint(builder.GetStatementDatabase(), GetRequestTarget(), kind, out long revision);
         return (route ?? builder.GetEndpoint(), router, revision);
     }
 
@@ -926,7 +926,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.GetDatabase(),
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -981,7 +981,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.GetDatabase(),
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -1084,7 +1084,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.GetDatabase(),
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -1176,7 +1176,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = ddlEndpoint,
-                Database = builder.GetDatabase(),
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 TxnIdPT = transaction?.TxnIdPT,
                 TxnIdCounter = transaction?.TxnIdCounter,
@@ -1241,7 +1241,7 @@ public class CamusCommand : DbCommand, ICloneable
             return;
 
         CamusPreparedStatementPolicy policy = builder.PreparedStatements;
-        string database = builder.GetDatabase();
+        string database = builder.GetStatementDatabase();
         string endpoint = await GetEndpointAsync(cancellationToken).ConfigureAwait(false);
 
         if (policy.Pin(database, CommandText, out (string Database, string Sql)? evicted) == PrepareDecision.Register)
@@ -1275,7 +1275,7 @@ public class CamusCommand : DbCommand, ICloneable
         if (policy.IsDisabled)
             return false;
 
-        string database = builder.GetDatabase();
+        string database = builder.GetStatementDatabase();
 
         PrepareDecision decision = policy.Decide(database, CommandText, out (string Database, string Sql)? evicted);
 
