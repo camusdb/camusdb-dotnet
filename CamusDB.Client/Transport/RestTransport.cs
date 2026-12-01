@@ -103,6 +103,13 @@ internal sealed class RestTransport(CamusEndpointPool endpoints, CamusTokenProvi
             // The server sends null for "no commit timestamp"; an all-zero object means the same.
             return commit && response.CommitTimestamp is { IsZero: false } commitTimestamp ? commitTimestamp : null;
         }
+        catch (FlurlHttpTimeoutException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            // The request can have reached the server, which then finalizes without us: the outcome is
+            // unknown, and the caller must not read the timeout as a failed commit.
+            CamusEndpointHealth.MarkUnreachableIfTransportFailed(endpoints, endpoint, ex);
+            throw FinalizeTimeout.Create(commit, endpoint, timeoutSeconds, ex);
+        }
         catch (FlurlHttpException ex)
         {
             throw await TranslateAsync(ex, endpoint).ConfigureAwait(false);

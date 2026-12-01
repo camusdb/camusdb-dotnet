@@ -228,6 +228,12 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             await batcher.EnqueueRollbackAsync(wire, slot, token).ConfigureAwait(false);
             return null;
         }
+        catch (OperationCanceledException ex) when (token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // Our own deadline, not the caller's cancellation. The batcher keeps the transaction on its
+            // stream, so the caller's retry on the same handle finds it.
+            throw FinalizeTimeout.Create(commit, endpoint, timeoutSeconds, ex);
+        }
         catch (RpcException ex)
         {
             throw Translate(endpoint, ex);

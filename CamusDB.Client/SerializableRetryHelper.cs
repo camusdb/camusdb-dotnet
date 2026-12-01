@@ -78,12 +78,20 @@ public static class SerializableRetryHelper
 
     /// <summary>
     /// Walks the exception chain and returns true if any <see cref="CamusException"/> in it is retryable.
+    /// The walk stops at a <c>CADB0509</c>: the commit it reports can have landed, so no failure it
+    /// carries as its cause makes a replay from <c>BEGIN</c> safe.
     /// </summary>
     public static bool IsRetryable(Exception? exception)
     {
         for (var current = exception; current is not null; current = current.InnerException)
         {
-            if (current is CamusException camusEx && IsRetryable(camusEx))
+            if (current is not CamusException camusEx)
+                continue;
+
+            if (camusEx.Code == FinalizeUnresolvedCode)
+                return false;
+
+            if (IsRetryable(camusEx))
                 return true;
         }
 

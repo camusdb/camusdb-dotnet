@@ -278,6 +278,31 @@ public class CamusTransaction : DbTransaction
     private const int MaxFinalizeAttempts = 10;
 
     /// <summary>
+    /// The shortest wait for the answer to a <c>COMMIT</c>/<c>ROLLBACK</c>. The server retries a finalize
+    /// whose outcome is not known for up to <c>transaction_finalize_retry_budget_ms</c> (15 s by default)
+    /// before it answers, and the 10 s command timeout gave up first: the application then got an
+    /// unclassified timeout for a commit the server decided seconds later. A server with a larger budget
+    /// needs a <c>Timeout=</c> above it, which this floor then lets through.
+    /// </summary>
+    internal const int FinalizeTimeoutFloorSeconds = 20;
+
+    /// <summary>
+    /// How many times a <c>COMMIT</c>/<c>ROLLBACK</c> whose answer did not arrive is sent again. With the
+    /// floor above, a lost answer means the node or the network failed, and the server also refuses a
+    /// copy of a finalize that still runs: one resend finds the outcome when the server kept it, and more
+    /// would only extend the wait.
+    /// </summary>
+    private const int MaxLostAnswerResends = 1;
+
+    // CADB0501: the server's answer to a finalize that a running commit or rollback of the same
+    // transaction holds — what a resend gets while the attempt whose answer was lost still runs.
+    private const string FinalizeInProgressCode = "CADB0501";
+
+    /// <summary>The timeout of a finalize call: the command timeout, but never less than
+    /// <see cref="FinalizeTimeoutFloorSeconds"/>.</summary>
+    internal static int FinalizeTimeoutSeconds(int commandTimeout) => Math.Max(commandTimeout, FinalizeTimeoutFloorSeconds);
+
+    /// <summary>
     /// Commits the database transaction asynchronously.
     /// </summary>
     /// <param name="cancellationToken">A cancellation token used for this task.</param>
@@ -298,10 +323,16 @@ public class CamusTransaction : DbTransaction
     /// must never be replayed from <c>BEGIN</c> (that could double-apply an already-durable commit). All
     /// other errors propagate. Transport-agnostic: the same loop covers REST and gRPC.
     ///
+    /// <para>A finalize whose answer did not arrive in time has the same unknown outcome, and is sent
+    /// again on the same handle when <paramref name="resendLostAnswer"/> allows it. While the first
+    /// attempt still runs, the server refuses the copy with <c>CADB0501</c>, and the loop waits for it.
+    /// When the outcome stays unknown, the caller gets <c>CADB0509</c>, never the timeout or the error of
+    /// a later attempt, so no application reads a commit that can have landed as a failed one.</para>
+    ///
     /// <para>A deferred transaction that ran no statement is started here first, on the pool's rotation,
     /// so the server sees the same <c>BEGIN</c>-then-finalize pair it always did.</para>
     /// </summary>
-    private async Task FinalizeAsync(bool commit, CancellationToken cancellationToken)
+    private async Task FinalizeAsync(bool commit, CancellationToken cancellationToken, bool resendLostAnswer = true)
     {
         // A deferred BEGIN that failed left nothing on the server. The failure already surfaced at the
         // statement that triggered it; a rollback — which a disposing scope issues without looking —
@@ -329,16 +360,26 @@ public class CamusTransaction : DbTransaction
             : null;
         operation?.SetEndpoint(target);
 
+        string operationName = commit ? "COMMIT" : "ROLLBACK";
+        int timeoutSeconds = FinalizeTimeoutSeconds(builder.CommandTimeout);
+
+        // The first attempt whose answer did not arrive. From then on the outcome is unknown, whatever a
+        // later attempt answers short of success: the lost attempt can have committed.
+        TimeoutException? lostAnswer = null;
+        int lostAnswers = 0;
+
         try
         {
             for (int attempt = 0; ; attempt++)
             {
+                string retryReason;
+
                 try
                 {
                     // Only the attempt that answers sets the value: a CADB0509 attempt throws before
                     // this line, and the retry on the same handle reports the commit that landed.
                     CamusHlcTimestamp? commitTimestamp = await builder.GetTransport()
-                        .FinalizeTransactionAsync(commit, target, builder.GetDatabase(), txnIdPT, txnIdCounter, StreamSlot, builder.CommandTimeout, cancellationToken)
+                        .FinalizeTransactionAsync(commit, target, builder.GetDatabase(), txnIdPT, txnIdCounter, StreamSlot, timeoutSeconds, cancellationToken)
                         .ConfigureAwait(false);
                     if (commit)
                         CommitTimestamp = commitTimestamp;
@@ -346,18 +387,56 @@ public class CamusTransaction : DbTransaction
                     operation?.Complete();
                     return;
                 }
-                catch (CamusException ex)
-                    when (ex.Code == SerializableRetryHelper.FinalizeUnresolvedCode && attempt < MaxFinalizeAttempts)
+                catch (CamusException ex) when (ex.Code == SerializableRetryHelper.FinalizeUnresolvedCode)
                 {
-                    CamusMetrics.RecordRetry(CamusMetrics.RetryKind.Finalize, ex.Code, builder.GetDatabase(), commit ? "COMMIT" : "ROLLBACK");
-                    await Task.Delay(ComputeFinalizeDelay(attempt), cancellationToken).ConfigureAwait(false);
+                    if (attempt >= MaxFinalizeAttempts)
+                        throw;
+                    retryReason = ex.Code;
                 }
+                catch (TimeoutException ex)
+                {
+                    lostAnswer ??= ex;
+                    if (!resendLostAnswer || ++lostAnswers > MaxLostAnswerResends || attempt >= MaxFinalizeAttempts)
+                        throw FinalizeOutcomeUnknown(commit, lostAnswer, ex);
+                    retryReason = "timeout";
+                }
+                catch (CamusException ex) when (lostAnswer is not null)
+                {
+                    if (ex.Code != FinalizeInProgressCode || attempt >= MaxFinalizeAttempts)
+                        throw FinalizeOutcomeUnknown(commit, lostAnswer, ex);
+                    retryReason = ex.Code;
+                }
+
+                CamusMetrics.RecordRetry(CamusMetrics.RetryKind.Finalize, retryReason, builder.GetDatabase(), operationName);
+                await Task.Delay(ComputeFinalizeDelay(attempt), cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (CamusOperation.Fail(operation, ex))
         {
             throw;
         }
+    }
+
+    /// <summary>
+    /// The <c>CADB0509</c> for a finalize whose answer was lost and that no later attempt resolved.
+    /// <paramref name="last"/> is what ended the loop: a second timeout, or an answer that cannot say what
+    /// the lost attempt did, such as an unknown handle after that attempt finished and the server forgot
+    /// the transaction.
+    /// </summary>
+    private static CamusException FinalizeOutcomeUnknown(bool commit, TimeoutException lostAnswer, Exception last)
+    {
+        string name = commit ? "COMMIT" : "ROLLBACK";
+        string cause = ReferenceEquals(lostAnswer, last)
+            ? lostAnswer.Message
+            : $"{lostAnswer.Message}; the {name} sent again got: {last.Message}";
+        string advice = commit
+            ? "The transaction can have committed. Send COMMIT again on this transaction, or check whether its writes applied; do not run it again from BEGIN."
+            : "Send ROLLBACK again on this transaction; the server also rolls back a transaction that stays idle.";
+
+        return new CamusException(
+            SerializableRetryHelper.FinalizeUnresolvedCode,
+            $"The outcome of the {name} is not known ({cause}). {advice}",
+            last);
     }
 
     // Finalize back-off: 50 ms × 2^min(attempt, 6) (caps at ~3.2 s), matching the server's finalize
@@ -407,7 +486,9 @@ public class CamusTransaction : DbTransaction
 
         try
         {
-            await FinalizeAsync(commit: false, CancellationToken.None).ConfigureAwait(false);
+            // No resend after a lost answer: the result is dropped, and the server rolls back an idle
+            // transaction on its own, so a second wait would only hold up the dispose.
+            await FinalizeAsync(commit: false, CancellationToken.None, resendLostAnswer: false).ConfigureAwait(false);
         }
         catch (Exception)
         {

@@ -35,7 +35,12 @@ internal interface ICamusTransport
     /// stream as the transaction's statements); REST ignores it.
     ///
     /// <para>Returns the commit timestamp of the transaction on a commit. Returns null on a rollback,
-    /// for a transaction that wrote nothing, and when the server is older than the field.</para></summary>
+    /// for a transaction that wrote nothing, and when the server is older than the field.</para>
+    ///
+    /// <para>Throws <see cref="TimeoutException"/> (see <see cref="FinalizeTimeout.Create"/>) when no answer
+    /// arrives within <paramref name="timeoutSeconds"/> and the caller did not cancel. The server can
+    /// still finalize the transaction after that, so the outcome is unknown, unlike a
+    /// <see cref="CamusException"/>, which carries the server's answer.</para></summary>
     Task<CamusHlcTimestamp?> FinalizeTransactionAsync(
         bool commit, string endpoint, string database, long txnIdPT, uint txnIdCounter, int? streamSlot, int timeoutSeconds, CancellationToken cancellationToken);
 
@@ -130,4 +135,12 @@ internal interface ICamusTransport
     /// <summary>Returns the full ancestry chain of the database (SHOW ANCESTORS semantics).</summary>
     Task<IReadOnlyList<CamusBranchRow>> ShowAncestorsAsync(
         string endpoint, string database, int timeoutSeconds, CancellationToken cancellationToken);
+}
+
+/// <summary>The error of a commit or a rollback that got no answer in time, as
+/// <see cref="ICamusTransport.FinalizeTransactionAsync"/> specifies it for every transport.</summary>
+internal static class FinalizeTimeout
+{
+    public static TimeoutException Create(bool commit, string endpoint, int timeoutSeconds, Exception cause) =>
+        new($"The {(commit ? "COMMIT" : "ROLLBACK")} sent to {endpoint} got no answer within {timeoutSeconds} s", cause);
 }

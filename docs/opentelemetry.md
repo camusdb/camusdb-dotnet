@@ -26,7 +26,7 @@ The driver records a client span for:
 
 - each command execution, including DDL, EF Core and Dapper queries;
 - each typed insert (`CamusInsertCommand`);
-- `BEGIN`, `COMMIT` and `ROLLBACK`. Retries of an unresolved commit (`CADB0509`) are `camusdb.retry` events on one span;
+- `BEGIN`, `COMMIT` and `ROLLBACK`. Retries of an unresolved commit (`CADB0509`), or of a commit whose answer did not arrive, are `camusdb.retry` events on one span;
 - each pipeline exchange, as a `BATCH` span with `db.operation.batch.size`.
 
 The span name is the operation and its tables, such as `SELECT orders customers`. Without a table, it is `{operation} {database}`, such as `SELECT shop`.
@@ -56,7 +56,7 @@ Spans are children of `Activity.Current`. Transport HTTP or gRPC spans are child
 | Metric | Counts |
 | --- | --- |
 | `camusdb.client.auth.logins` | Logins, by `camusdb.login.mode`: `blocking` (a statement waited), `background` (renewal), `explicit` (app call) |
-| `camusdb.client.operation.retries` | Resends, by `camusdb.retry.kind`: `finalize` (after `CADB0509`), `autocommit`, `token_renewal` (after `CADB0516`), `create_database` |
+| `camusdb.client.operation.retries` | Resends, by `camusdb.retry.kind`: `finalize` (after `CADB0509`, or with `error.type` `timeout` after a `COMMIT` or `ROLLBACK` whose answer did not arrive), `autocommit`, `token_renewal` (after `CADB0516`), `create_database` |
 | `camusdb.client.endpoint.quarantines` | Endpoint failures that set it aside for 30 seconds |
 | `camusdb.client.endpoint.quarantined` | Gauge: `1` while set aside, else `0` |
 | `camusdb.client.prepared_statement.lookups` | Preparable runs: `hit` (prepared), `registered` (prepared now), `miss` (sent as text) |

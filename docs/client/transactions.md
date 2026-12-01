@@ -176,6 +176,20 @@ while (true)
 }
 ```
 
+### When the answer to a COMMIT does not arrive
+
+The server retries a commit or a rollback with an unknown outcome for up to `transaction_finalize_retry_budget_ms` (15 s by default) before it answers. Thus `CommitAsync` and `RollbackAsync` wait at least 20 s for the answer, also when `Timeout` is lower. A `Timeout` above 20 s applies as it is. If you increase the server budget, set `Timeout` above it.
+
+If the answer does not arrive in that time, the driver sends the same `COMMIT` again on the same transaction, one time. While the first attempt still runs, the server refuses the copy with `CADB0501`, and the driver waits for the first attempt. If the outcome stays unknown, `CommitAsync` throws `CADB0509`, not a timeout:
+
+- The transaction can have committed.
+- Call `CommitAsync` again, or check whether its writes applied.
+- Do not replay the transaction from `BEGIN`.
+
+`RollbackAsync` works the same way. The rollback that `Dispose` sends does not send again. A pipeline that commits uses `Timeout` as it is.
+
+Before 0.19.11, `CommitAsync` and `RollbackAsync` used `Timeout`, and an answer that did not arrive gave `CADB0000`.
+
 ## Commit timestamp
 
 After a successful commit, `CamusTransaction.CommitTimestamp` holds the commit timestamp of the transaction. This is the hybrid logical clock (HLC) timestamp that the server gives to every write of the transaction. An HLC timestamp is a wall-clock time `L`, a counter `C` and a node id `N`.
