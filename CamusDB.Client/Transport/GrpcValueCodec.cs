@@ -79,11 +79,22 @@ internal static class GrpcValueCodec
 
     /// <summary>Decodes a gRPC <see cref="Grpc.Value"/> (a result cell) into a client <see cref="ColumnValue"/>,
     /// reading the self-describing oneof case rather than trusting the declared column type.</summary>
+    /// <exception cref="CamusException">The value has a kind that this client does not know, which is
+    /// how a column type newer than the client arrives. See <see cref="UnknownKind"/>.</exception>
     internal static ColumnValue Decode(Grpc.Value value)
     {
         switch (value.KindCase)
         {
+            // A Value with no field set. The server sends NullValue for NULL, but an empty Value has
+            // always read as NULL, so it still does. A oneof field that this client's proto does not
+            // have also arrives here, as an unknown field that the parser keeps: that is a value of
+            // a newer type, and it must not read as NULL.
             case Grpc.Value.KindOneofCase.None:
+                if (value.CalculateSize() == 0)
+                    return ColumnValue.Null;
+
+                throw UnknownKind(value);
+
             case Grpc.Value.KindOneofCase.NullValue:
                 return ColumnValue.Null;
 
@@ -128,8 +139,38 @@ internal static class GrpcValueCodec
                 return DecodeArray(value.ArrayValue);
 
             default:
-                return ColumnValue.Null;
+                throw UnknownKind(value);
         }
+    }
+
+    /// <summary>
+    /// The error for a value that this client cannot decode. Before 0.19.9 such a value read as NULL with
+    /// no error, so a tool such as camus-dump wrote NULL for each value of a type newer than its client,
+    /// and the data was lost on the load.
+    /// </summary>
+    private static CamusException UnknownKind(Grpc.Value value)
+    {
+        string version = typeof(GrpcValueCodec).Assembly.GetName().Version?.ToString(3) ?? "";
+        string field = FirstFieldNumber(value) is int number
+            ? "field " + number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "kind " + value.KindCase;
+
+        return new CamusException(
+            "CADB0000",
+            $"The server sent a value in gRPC Value {field}, which CamusDB.Client {version} does not know. " +
+            "The column has a type that is newer than this client. Update CamusDB.Client to read it.");
+    }
+
+    /// <summary>
+    /// The field number of the first field in the value. The parser keeps a field that it does not know,
+    /// and writes it back when the message is serialized, so the number is still there.
+    /// </summary>
+    private static int? FirstFieldNumber(Grpc.Value value)
+    {
+        CodedInputStream input = new(value.ToByteArray());
+        uint tag = input.ReadTag();
+
+        return tag == 0 ? null : WireFormat.GetTagFieldNumber(tag);
     }
 
     private static Grpc.Value EncodeArray(in ColumnValue column)
