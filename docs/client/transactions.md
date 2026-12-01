@@ -142,7 +142,7 @@ await SerializableRetryHelper.ExecuteAutocommitAsync(async ct =>
 }, maxAttempts: 5, cancellationToken);
 ```
 
-Back-off: `min(20 ms × 2^attempt, 400 ms)` ± 25 % jitter. Other exceptions propagate. Or write the loop yourself:
+Back-off before retry *n*: `min(20 ms × 2^(n − 1), 400 ms)` ± 25 % jitter, so the first retry waits 20 ms, the second 40 ms, and the fifth 320 ms. Before 0.19.10, the first retry waited 40 ms. Other exceptions propagate. Or write the loop yourself:
 
 ```csharp
 const int MaxAttempts = 5;
@@ -166,7 +166,7 @@ while (true)
         await tx.RollbackAsync();
         if (++attempt >= MaxAttempts)
             throw;
-        await Task.Delay(20 * (1 << attempt));
+        await Task.Delay(Math.Min(20 * (1 << (attempt - 1)), 400));
     }
     catch
     {

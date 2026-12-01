@@ -123,4 +123,16 @@ public class TestSerializableRetryHelper
 
         Assert.Equal(1, attempts);
     }
+
+    [Theory]
+    [InlineData(1, 20d)]
+    [InlineData(2, 40d)]
+    [InlineData(5, 320d)]
+    [InlineData(6, 400d)]
+    [InlineData(40, 400d)]
+    public void BackOffStartsAtTheDocumented20MsBase(int attempt, double expectedMs)
+    {
+        // The same schedule as the TypeScript and Python drivers: min(20 ms × 2^(attempt − 1), 400 ms).
+        Assert.Equal(expectedMs, SerializableRetryHelper.ComputeBaseDelayMs(attempt));
+    }
 }

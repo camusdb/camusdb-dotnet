@@ -93,7 +93,8 @@ public static class SerializableRetryHelper
     /// <summary>
     /// Executes <paramref name="operation"/> with bounded automatic retry on transient serialization
     /// failures (see <see cref="IsRetryable(CamusException)"/>). Any other exception propagates immediately.
-    /// Back-off schedule: min(20 ms × 2^attempt, 400 ms) ± 25 % jitter.
+    /// Back-off schedule: min(20 ms × 2^(n − 1), 400 ms) ± 25 % jitter before retry n, so the first
+    /// retry waits 20 ms, the second 40 ms, and the fifth 320 ms.
     /// </summary>
     public static async Task ExecuteAutocommitAsync(
         Func<CancellationToken, Task> operation,
@@ -147,11 +148,22 @@ public static class SerializableRetryHelper
         }
     }
 
-    // min(20 ms × 2^attempt, 400 ms) ± 25 % jitter
+    // The wait before retry number `attempt` (1 for the first retry), with ± 25 % jitter.
     private static TimeSpan ComputeDelay(int attempt)
     {
-        double baseMs = Math.Min(20d * (1 << attempt), 400d);
+        double baseMs = ComputeBaseDelayMs(attempt);
         double jitter = baseMs * 0.25 * (2d * Random.Shared.NextDouble() - 1d);
         return TimeSpan.FromMilliseconds(Math.Max(1d, baseMs + jitter));
+    }
+
+    /// <summary>
+    /// The wait before retry number <paramref name="attempt"/> (1 for the first retry), before jitter:
+    /// min(20 ms × 2^(attempt − 1), 400 ms). The TypeScript and Python drivers use the same schedule.
+    /// </summary>
+    internal static double ComputeBaseDelayMs(int attempt)
+    {
+        // 20 ms × 2^5 is past the cap. The bound also keeps a large attempt number from wrapping the shift.
+        int exponent = Math.Clamp(attempt - 1, 0, 5);
+        return Math.Min(20d * (1 << exponent), 400d);
     }
 }
