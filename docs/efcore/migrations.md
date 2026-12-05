@@ -128,6 +128,31 @@ Removing a comment emits `IS NULL` (not `IS ''`). Generation fails on a comment 
 
 The primary key index cannot have a comment. A database comment needs raw SQL: `migrationBuilder.Sql("COMMENT ON DATABASE app IS '...'")`.
 
+## Descending index columns
+
+`IsDescending` sets the direction of each index column:
+
+```csharp
+modelBuilder.Entity<AuditEntry>(b =>
+{
+    b.HasIndex(e => new { e.TenantId, e.CreatedAt, e.Id }).IsDescending(false, true, true);
+});
+```
+
+```sql
+CREATE INDEX IF NOT EXISTS `IX_audit_TenantId_CreatedAt_Id` ON `audit` (`TenantId`, `CreatedAt` DESC, `Id` DESC);
+```
+
+The server has no backward index scan. An ascending index cannot give `ORDER BY CreatedAt DESC`, so such a query reads and sorts every match. With the index above, `WHERE TenantId = @t ORDER BY CreatedAt DESC, Id DESC LIMIT 50` reads the first 50 index entries and stops.
+
+- `IsDescending()` with no arguments makes every column descending.
+- With no `IsDescending`, every column is ascending.
+- The server refuses `DESC` on a `STRING`, `BYTES` or `ARRAY` column.
+- A GIN index has no key order, so generation fails on a GIN index with a descending column.
+- `EnsureCreated` creates no index of the model, so it has no directions to apply. Use a migration.
+
+Releases before 0.19.12 ignored `IsDescending`, and wrote every column ascending with no error. Indexes made by those releases are ascending in the database. Drop and create such an index again to get its directions.
+
 ## Large values
 
 `HasStorage` sets the [storage strategy](../client/data-types.md#large-values) (how a large value is stored) of a `string`, `byte[]` or array property:

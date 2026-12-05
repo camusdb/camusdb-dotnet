@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Text;
 using CamusDB.Client;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace CamusDB.EntityFrameworkCore;
 
@@ -206,7 +208,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.AppendLine(",")
                    .Append(IsGinIndex(index) ? "INVERTED INDEX " : index.IsUnique ? "UNIQUE KEY " : "KEY ")
                    .Append(helper.DelimitIdentifier(index.Name))
-                   .Append(" (").Append(DelimitList(index.Columns)).Append(")");
+                   .Append(" (").Append(IndexColumnList(index)).Append(")");
 
             if (index[CamusAnnotationNames.IndexComment] is string indexComment)
                 builder.Append(" COMMENT ").Append(CamusCommentSyntax.Literal(indexComment, $"index '{index.Table}.{index.Name}'"));
@@ -295,7 +297,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" ON ")
                .Append(helper.DelimitIdentifier(operation.Table))
                .Append(gin ? " USING GIN (" : " (")
-               .Append(string.Join(", ", operation.Columns.Select(c => helper.DelimitIdentifier(c))))
+               .Append(IndexColumnList(operation))
                .Append(")");
 
         if (!terminate)
@@ -602,6 +604,43 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             operation.PrincipalColumns,
             operation.OnDelete,
             operation.OnUpdate);
+
+    /// <summary>
+    /// The key columns of an index, each followed by <c>DESC</c> when the model orders it descending.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="CreateIndexOperation.IsDescending"/> follows EF Core's rule: <c>null</c> means every
+    /// column ascending, an empty array means every column descending, and otherwise one value per
+    /// column; the operation itself refuses any other length. Before this, the direction was dropped and every index came out ascending, with no error.
+    /// The server refuses <c>DESC</c> on a type it cannot encode descending; that error is left to the
+    /// server, which knows the column types. A GIN index has no key order, so a direction on one is
+    /// refused here.
+    /// </remarks>
+    private string IndexColumnList(CreateIndexOperation operation)
+    {
+        bool[]? descending = operation.IsDescending;
+        if (descending is null)
+            return DelimitList(operation.Columns);
+
+        bool anyDescending = descending.Length == 0 || descending.Contains(true);
+        if (anyDescending && CamusIndexBuilderExtensions.IsGinMethod(operation[CamusAnnotationNames.IndexMethod]))
+            throw new InvalidOperationException(
+                $"The index '{operation.Name}' on '{operation.Table}' is a GIN index and has a descending column. A GIN index has no key order.");
+
+        ISqlGenerationHelper helper = Dependencies.SqlGenerationHelper;
+        StringBuilder columns = new();
+        for (int i = 0; i < operation.Columns.Length; i++)
+        {
+            if (i > 0)
+                columns.Append(", ");
+
+            columns.Append(helper.DelimitIdentifier(operation.Columns[i]));
+            if (descending.Length == 0 || descending[i])
+                columns.Append(" DESC");
+        }
+
+        return columns.ToString();
+    }
 
     private string DelimitList(IEnumerable<string> names)
         => string.Join(", ", names.Select(n => Dependencies.SqlGenerationHelper.DelimitIdentifier(n)));
