@@ -21,9 +21,12 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>
+    <!-- The analyzer tests compile test sources with the same Roslyn version that CamusDB.Analyzers targets. -->
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\CamusDB.Analyzers\CamusDB.Analyzers.csproj" />
     <ProjectReference Include="..\CamusDB.Client\CamusDB.Client.csproj" />
     <ProjectReference Include="..\CamusDB.EntityFrameworkCore\CamusDB.EntityFrameworkCore.csproj" />
     <ProjectReference Include="..\CamusDB.Dapper\CamusDB.Dapper.csproj" />

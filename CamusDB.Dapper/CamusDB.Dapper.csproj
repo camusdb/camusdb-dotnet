@@ -23,7 +23,9 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\CamusDB.Client\CamusDB.Client.csproj" />
+    <!-- CamusDB.Client carries the transaction analyzers. The default PrivateAssets would write exclude="Build,Analyzers"
+         on the packed dependency; keeping analyzers out of PrivateAssets lets the rules reach the consumers of this package. -->
+    <ProjectReference Include="..\CamusDB.Client\CamusDB.Client.csproj" PrivateAssets="contentfiles;build" />
   </ItemGroup>
 
   <ItemGroup>

@@ -56,6 +56,7 @@ The links are absolute because NuGet shows this file as the package page.
 | [Node stats](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/node-stats.md) | Disk, CPU and memory of a node |
 | [Provider factory](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/provider-factory.md) | `DbProviderFactory` and `DbDataSource` |
 | [OpenTelemetry](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/opentelemetry.md) | Traces and metrics |
+| [Analyzers](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/analyzers.md) | Compile-time rules for transactions: retries, isolation levels, `TransactionScope`, pipelines |
 
 ### CamusDB.EntityFrameworkCore (EF Core)
 

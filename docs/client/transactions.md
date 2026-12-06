@@ -176,6 +176,12 @@ while (true)
 }
 ```
 
+The [analyzers](../analyzers.md) in `CamusDB.Client` find frequent errors in retry code when you compile:
+
+- A side effect, such as an HTTP request, in a delegate that a retry runs again (CAMUS004).
+- A catch clause that hides the conflict from the retry (CAMUS014).
+- A retry loop on a transaction that begins outside the loop (CAMUS016).
+
 ### When the answer to a COMMIT does not arrive
 
 The server retries a commit or a rollback with an unknown outcome for up to `transaction_finalize_retry_budget_ms` (15 s by default) before it answers. Thus `CommitAsync` and `RollbackAsync` wait at least 20 s for the answer, also when `Timeout` is lower. A `Timeout` above 20 s applies as it is. If you increase the server budget, set `Timeout` above it.

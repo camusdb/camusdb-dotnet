@@ -39,6 +39,14 @@
         <Protobuf Include="Protos\camus_sql.proto" GrpcServices="Client" />
     </ItemGroup>
 
+    <!-- The transaction analyzers (docs/analyzers.md) ship inside this package, in analyzers/dotnet/cs, so
+         every project that uses the driver gets the rules. The reference only makes the analyzer build
+         first: the client does not compile against it. -->
+    <ItemGroup>
+        <ProjectReference Include="..\CamusDB.Analyzers\CamusDB.Analyzers.csproj" ReferenceOutputAssembly="false" />
+        <None Include="..\CamusDB.Analyzers\bin\$(Configuration)\netstandard2.0\CamusDB.Analyzers.dll" Pack="true" PackagePath="analyzers/dotnet/cs" Visible="false" />
+    </ItemGroup>
+
     <ItemGroup>
         <None Include="../README.md">
         <Pack>True</Pack>

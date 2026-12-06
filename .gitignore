@@ -12,6 +12,8 @@ CamusDB.Dapper/obj
 CamusDB.Dapper/bin
 CamusDB.OpenTelemetry/obj
 CamusDB.OpenTelemetry/bin
+CamusDB.Analyzers/obj
+CamusDB.Analyzers/bin
 nupkg/
 nupkgs/
 artifacts
