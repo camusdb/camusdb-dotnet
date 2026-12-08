@@ -61,7 +61,7 @@ internal sealed class AuthenticatingTransport(ICamusTransport inner, CamusTokenP
     public Task<int> InsertAsync(TransportInsertRequest request, CancellationToken cancellationToken)
         => RunAsync(ct => inner.InsertAsync(request, ct), cancellationToken);
 
-    public Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+    public Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
         => RunAsync(ct => inner.ExecuteDdlAsync(request, ct), cancellationToken);
 
     public Task<PreparedStatementInfo> PrepareAsync(

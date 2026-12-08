@@ -28,6 +28,19 @@ public class TestGrpcBatcher
         Assert.Equal(5, result.Token.L);
     }
 
+    // proto3 sends an unset warning as "", which the batcher reads as no warning.
+    [Fact]
+    public async Task NonQueryCarriesTheWarningOfTheReply()
+    {
+        await using GrpcBatcher batcher = new(new GrpcBatchOptions { ChannelPoolSize = 1 }, id => new FakeTransport(id));
+
+        BatchNonQueryResult warned = await batcher.EnqueueNonQueryAsync(new SqlRequest { Sql = "warn" }, slotIndex: null, default);
+        BatchNonQueryResult plain = await batcher.EnqueueNonQueryAsync(new SqlRequest { Sql = "u" }, slotIndex: null, default);
+
+        Assert.Equal("copy inserted no rows", warned.Warning);
+        Assert.Null(plain.Warning);
+    }
+
     [Fact]
     public async Task QueryAssemblesSchemaRowsAndTerminator()
     {
@@ -214,7 +227,11 @@ public class TestGrpcBatcher
                     yield return new BatchExecuteResponse
                     {
                         RequestId = id,
-                        NonQuery = new NonQueryReply { AffectedRows = 3, CausalTokenN = 7, CausalTokenL = 5, CausalTokenC = 6 },
+                        NonQuery = new NonQueryReply
+                        {
+                            AffectedRows = 3, CausalTokenN = 7, CausalTokenL = 5, CausalTokenC = 6,
+                            Warning = request.Request?.Sql == "warn" ? "copy inserted no rows" : "",
+                        },
                     };
                     break;
 

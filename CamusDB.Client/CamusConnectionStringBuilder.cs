@@ -752,6 +752,38 @@ public class CamusConnectionStringBuilder
     internal string GetEndpoint() => EndpointPool.GetNextEndpoint();
 
     /// <summary>
+    /// The database this connection string names (<c>Database=</c>), for a call that runs against one
+    /// database: a statement, a transaction, a pipeline, or <c>CreateDatabaseAsync</c> and
+    /// <c>DropDatabaseAsync</c> with no name.
+    ///
+    /// <para>Opening a connection does not read it, so an admin connection that only creates, branches or
+    /// drops databases by name leaves it out. <see cref="CamusConnection.Open"/> used to refuse such a
+    /// connection, so admin code had to carry the name of some other database that the call never used.</para>
+    /// </summary>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
+    internal string GetDatabase()
+    {
+        if (Config.TryGetValue("Database", out string? database) && !string.IsNullOrWhiteSpace(database))
+            return database;
+
+        throw new CamusException("CADB0000", "Database is required");
+    }
+
+    /// <summary>
+    /// The database of a SQL statement: <c>Database=</c>, or empty when the connection string names none.
+    ///
+    /// <para>A SQL statement can need no database: <c>SHOW DATABASES</c>, <c>CREATE DATABASE</c>,
+    /// <c>GRANT</c>, <c>SET CLUSTER SETTING</c>. Only the server knows which statements need one, so a
+    /// statement goes with an empty database, and the server refuses a statement that needs a database.
+    /// Client 0.19.6 used <see cref="GetDatabase"/> here, and refused each of these statements with
+    /// <c>CADB0000</c> "Database is required" before it sent them: a SQL shell sends them on a connection
+    /// with no database. The typed calls that always need a database still use
+    /// <see cref="GetDatabase"/>.</para>
+    /// </summary>
+    internal string GetStatementDatabase()
+        => Config.TryGetValue("Database", out string? database) && !string.IsNullOrWhiteSpace(database) ? database : "";
+
+    /// <summary>
     /// The rotation this connection string draws from, shared with every other connection string carrying
     /// the same <c>Endpoint=</c> list. Sharing is what makes the rotation and the endpoint health it
     /// depends on mean anything under EF Core, which rebuilds the builder per connection — see

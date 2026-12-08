@@ -82,6 +82,40 @@ public class CamusCommand : DbCommand, ICloneable
     /// </summary>
     public CamusRoutingAdvice? LastRoutingAdvice { get; private set; }
 
+    /// <summary>
+    /// The warning the server sent with the most recent statement executed through this command, or
+    /// <see langword="null"/>. The server sends one with a statement that succeeded but that the caller
+    /// should look at twice. Today that is a time-travel copy that copied no rows: an
+    /// <c>INSERT … SELECT … AS OF SYSTEM TIME</c> or a <c>CREATE TABLE … AS SELECT … AS OF SYSTEM TIME</c>.
+    /// The history at that snapshot can be reclaimed already, and then the copy finds nothing.
+    ///
+    /// <para>Set by <see cref="ExecuteNonQueryAsync(CancellationToken)"/>,
+    /// <see cref="ExecuteDDLAsync(CancellationToken)"/> and a reader over an <c>INSERT</c>, <c>UPDATE</c> or
+    /// <c>DELETE</c>, which also has it as <see cref="CamusDataReader.Warning"/>. Null after a query, and
+    /// after a statement that failed.</para>
+    /// </summary>
+    public string? LastWarning { get; private set; }
+
+    /// <summary>
+    /// The rows that the most recent statement executed through this command wrote, or <c>-1</c> when
+    /// it counted none: before the first statement, after a query, and after a statement that failed.
+    ///
+    /// <para>Set by <see cref="ExecuteNonQueryAsync(CancellationToken)"/>, a reader over an
+    /// <c>INSERT</c>, <c>UPDATE</c> or <c>DELETE</c>, and <see cref="ExecuteDDLAsync(CancellationToken)"/>.
+    /// <see cref="ExecuteDDLAsync(CancellationToken)"/> returns only whether the statement succeeded, so
+    /// this is where its count is: the copied rows of a <c>CREATE TABLE … AS SELECT</c>, and zero for
+    /// every other DDL statement.</para>
+    /// </summary>
+    public int LastRecordsAffected { get; private set; } = -1;
+
+    /// <summary>Clears what the previous statement left in <see cref="LastWarning"/> and
+    /// <see cref="LastRecordsAffected"/>, at the start of each execution.</summary>
+    private void ResetLastStatement()
+    {
+        LastWarning = null;
+        LastRecordsAffected = -1;
+    }
+
     [AllowNull]
     public override string CommandText { get; set; } = "";
 
@@ -236,7 +270,7 @@ public class CamusCommand : DbCommand, ICloneable
 
             // Consulted even when the pin is already set: the observed revision is what lets the reply's
             // advice refresh the route conditionally instead of losing to the entry it would refresh.
-            string? learned = router.SelectEndpoint(builder.Config["Database"], GetRequestTarget(), kind, out long observed);
+            string? learned = router.SelectEndpoint(builder.GetStatementDatabase(), GetRequestTarget(), kind, out long observed);
             string pinned = await transaction.EnsureStartedAsync(learned, cancellationToken).ConfigureAwait(false);
             return (pinned, router, observed);
         }
@@ -244,7 +278,7 @@ public class CamusCommand : DbCommand, ICloneable
         if (router is null)
             return (builder.GetEndpoint(), null, 0);
 
-        string? route = router.SelectEndpoint(builder.Config["Database"], GetRequestTarget(), kind, out long revision);
+        string? route = router.SelectEndpoint(builder.GetStatementDatabase(), GetRequestTarget(), kind, out long revision);
         return (route ?? builder.GetEndpoint(), router, revision);
     }
 
@@ -907,6 +941,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// <inheritdoc cref="ExecuteStreamReaderAsync()"/>
     public async Task<CamusDataReader> ExecuteStreamReaderAsync(CancellationToken cancellationToken)
     {
+        ResetLastStatement();
+
         bool writeReturning = IsWriteReturning(StatementText);
         if (!writeReturning && IsDmlStatement(StatementText))
             return await ExecuteDmlAsReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -926,7 +962,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.Config["Database"],
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -967,6 +1003,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// <inheritdoc />
     protected override async Task<DbDataReader> ExecuteDbDataReaderAsync(CommandBehavior behavior, CancellationToken cancellationToken)
     {
+        ResetLastStatement();
+
         if (IsDmlStatement(StatementText))
             return await ExecuteDmlAsReaderAsync(cancellationToken).ConfigureAwait(false);
 
@@ -981,7 +1019,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.Config["Database"],
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -1056,9 +1094,9 @@ public class CamusCommand : DbCommand, ICloneable
             await ExecuteNonQueryCoreAsync(discardReturningRows: false, cancellationToken).ConfigureAwait(false);
 
         if (result.Returning is { } returning)
-            return new CamusDataReader(CamusRowSource.Buffered(returning, result.AffectedRows));
+            return new CamusDataReader(CamusRowSource.Buffered(returning, result.AffectedRows)) { Warning = result.Warning };
 
-        return new CamusDataReader(result.AffectedRows);
+        return new CamusDataReader(result.AffectedRows) { Warning = result.Warning };
     }
 
     /// <summary>
@@ -1074,6 +1112,8 @@ public class CamusCommand : DbCommand, ICloneable
     /// </summary>
     private async Task<NonQueryTransportResult> ExecuteNonQueryCoreAsync(bool discardReturningRows, CancellationToken cancellationToken)
     {
+        ResetLastStatement();
+
         CamusOperation? operation = StartOperation();
         try
         {
@@ -1084,7 +1124,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.Config["Database"],
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 Parameters = GetCommandParameters(builder.GetTransport().Protocol),
                 TxnIdPT = transaction?.TxnIdPT,
@@ -1100,6 +1140,8 @@ public class CamusCommand : DbCommand, ICloneable
             NonQueryTransportResult result = await builder.GetTransport().ExecuteNonQueryAsync(request, cancellationToken).ConfigureAwait(false);
 
             LastRoutingAdvice = result.Routing;
+            LastWarning = result.Warning;
+            LastRecordsAffected = result.AffectedRows;
             router?.Learn(request.Database, request.Sql, CamusRouteOpKind.NonQuery, result.Routing, observedRevision);
 
             operation?.Complete();
@@ -1126,14 +1168,14 @@ public class CamusCommand : DbCommand, ICloneable
     /// For an <c>INSERT</c>, <c>UPSERT</c>, <c>UPDATE</c> or <c>DELETE</c> with a RETURNING list, this returns the
     /// written-row count and the server does not send the rows. The server still checks the RETURNING list and the SELECT privilege that it needs. To
     /// read the rows, use <see cref="ExecuteReaderAsync()"/> or <see cref="ExecuteScalarAsync"/>.
+    ///
+    /// <para>For a DDL statement, this returns the rows the statement wrote: the copied rows of a
+    /// <c>CREATE TABLE … AS SELECT</c>, and zero for every other DDL statement.</para>
     /// </remarks>
     public override async Task<int> ExecuteNonQueryAsync(CancellationToken cancellationToken)
     {
         if (IsDdlStatement(StatementText))
-        {
-            await ExecuteDDLAsync(cancellationToken).ConfigureAwait(false);
-            return 0;
-        }
+            return (await ExecuteDdlCoreAsync(cancellationToken).ConfigureAwait(false)).AffectedRows;
 
         NonQueryTransportResult result =
             await ExecuteNonQueryCoreAsync(discardReturningRows: true, cancellationToken).ConfigureAwait(false);
@@ -1158,8 +1200,16 @@ public class CamusCommand : DbCommand, ICloneable
     }
 
     /// <inheritdoc />
+    /// <remarks>The rows that the statement wrote are in <see cref="LastRecordsAffected"/>.</remarks>
     public async Task<bool> ExecuteDDLAsync(CancellationToken cancellationToken)
+        => (await ExecuteDdlCoreAsync(cancellationToken).ConfigureAwait(false)).Success;
+
+    /// <summary>Runs a DDL statement on the DDL endpoint. <see cref="ExecuteDDLAsync(CancellationToken)"/>
+    /// returns its success, and <see cref="ExecuteNonQueryAsync(CancellationToken)"/> its row count.</summary>
+    private async Task<DdlTransportResult> ExecuteDdlCoreAsync(CancellationToken cancellationToken)
     {
+        ResetLastStatement();
+
         if (transaction is not null && RunsInOwnTransaction(StatementText))
             throw new CamusException(
                 "CADB0538",
@@ -1176,7 +1226,7 @@ public class CamusCommand : DbCommand, ICloneable
             TransportSqlRequest request = new()
             {
                 Endpoint = ddlEndpoint,
-                Database = builder.Config["Database"],
+                Database = builder.GetStatementDatabase(),
                 Sql = GetRequestTarget(),
                 TxnIdPT = transaction?.TxnIdPT,
                 TxnIdCounter = transaction?.TxnIdCounter,
@@ -1185,10 +1235,13 @@ public class CamusCommand : DbCommand, ICloneable
                 TimeoutSeconds = CommandTimeout,
             };
 
-            bool success = await builder.GetTransport().ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false);
+            DdlTransportResult result = await builder.GetTransport().ExecuteDdlAsync(request, cancellationToken).ConfigureAwait(false);
+
+            LastWarning = result.Warning;
+            LastRecordsAffected = result.AffectedRows;
 
             operation?.Complete();
-            return success;
+            return result;
         }
         catch (Exception ex) when (CamusOperation.Fail(operation, ex))
         {
@@ -1241,7 +1294,7 @@ public class CamusCommand : DbCommand, ICloneable
             return;
 
         CamusPreparedStatementPolicy policy = builder.PreparedStatements;
-        string database = builder.Config["Database"];
+        string database = builder.GetStatementDatabase();
         string endpoint = await GetEndpointAsync(cancellationToken).ConfigureAwait(false);
 
         if (policy.Pin(database, CommandText, out (string Database, string Sql)? evicted) == PrepareDecision.Register)
@@ -1275,7 +1328,7 @@ public class CamusCommand : DbCommand, ICloneable
         if (policy.IsDisabled)
             return false;
 
-        string database = builder.Config["Database"];
+        string database = builder.GetStatementDatabase();
 
         PrepareDecision decision = policy.Decide(database, CommandText, out (string Database, string Sql)? evicted);
 

@@ -68,6 +68,38 @@ public partial class AddStockColumn : Migration
 }
 ```
 
+## The migration transaction
+
+EF Core runs the commands of a migration in a transaction. A command that suppresses the transaction runs outside it: EF Core commits the open transaction before the command and begins a new one after it.
+
+The server setting `transactional_ddl_enabled` decides what a schema statement does in that transaction. The server got this setting on 2026-11-22, and it is off by default:
+
+- **Setting off, or an older server.** Each schema statement commits at once. A failed migration keeps the schema statements that ran before the failure.
+- **Setting on.** The schema statements that stay in the transaction roll back with it. A failed migration undoes them, together with the rows it wrote.
+
+With the setting on, the server refuses some statements in a transaction (`CADB0538`). With the setting off, a schema statement on a table that the open transaction wrote makes the commit fail (`CADB0502`). The provider runs these commands outside the migration transaction:
+
+| Command | Outside the transaction |
+| --- | --- |
+| Restart sequence, `TruncateTable`, `RewriteStorage` | Always |
+| Create index, unique index or unique constraint; add column with `NOT NULL` or a default; add check constraint; `SET NOT NULL`; add foreign key | When the transaction wrote rows to the table. Also when the transaction changed the table before, unless it created the table |
+| Add foreign key | Also when the transaction wrote rows to the referenced table. On an existing table, also when the transaction created or changed the referenced table |
+| Drop foreign key, drop check constraint, `DROP NOT NULL`, `SET STORAGE` | When the transaction wrote rows to the table |
+
+Every other command stays in the transaction. This includes create, drop and rename table, a nullable add column with no default, drop and rename column, drop and rename index, comments, the other sequence commands and raw SQL. A raw SQL step keeps its own `suppressTransaction` value.
+
+Thus one command that reads the rows of an existing table (for example a new index) stays in the transaction, and the next such command on the same table runs outside. To keep a migration atomic, make that command the first one on its table.
+
+The provider forgets what the transaction created, changed and wrote at each command that runs outside, because that command ends the transaction. A raw SQL step can change any table, so after it the next command in the table above runs outside.
+
+With the setting on, a check constraint, a `SET NOT NULL` and a foreign key on an existing table hold for every transaction from the command on, before the migration commits. A rollback removes them.
+
+A server from before this rule (the first version of the setting) refuses more statements. With the setting on, use a server that is as new as the provider.
+
+EF Core logs `NonTransactionalMigrationOperationWarning` for each command that runs outside the transaction. The warning is correct for every server: a failure after such a command leaves the migration partly applied. EF Core also refuses to run a migration with such a command inside a transaction that you began yourself.
+
+With the setting off, a command that runs outside the transaction changes nothing for the schema statement itself, because the statement commits at once in both cases. The only difference is for the rows of `InsertData` and raw SQL steps before the command: they commit before the command, not at the end of the migration.
+
 ## Comments
 
 `HasComment` (or `[Comment]`) works on tables, columns and indexes:
@@ -95,6 +127,31 @@ COMMENT ON INDEX `users`.`email_idx` IS 'Lookup by login email';
 Removing a comment emits `IS NULL` (not `IS ''`). Generation fails on a comment with a control character, a backslash before a quote, a trailing backslash, or over 65 535 characters.
 
 The primary key index cannot have a comment. A database comment needs raw SQL: `migrationBuilder.Sql("COMMENT ON DATABASE app IS '...'")`.
+
+## Descending index columns
+
+`IsDescending` sets the direction of each index column:
+
+```csharp
+modelBuilder.Entity<AuditEntry>(b =>
+{
+    b.HasIndex(e => new { e.TenantId, e.CreatedAt, e.Id }).IsDescending(false, true, true);
+});
+```
+
+```sql
+CREATE INDEX IF NOT EXISTS `IX_audit_TenantId_CreatedAt_Id` ON `audit` (`TenantId`, `CreatedAt` DESC, `Id` DESC);
+```
+
+The server has no backward index scan. An ascending index cannot give `ORDER BY CreatedAt DESC`, so such a query reads and sorts every match. With the index above, `WHERE TenantId = @t ORDER BY CreatedAt DESC, Id DESC LIMIT 50` reads the first 50 index entries and stops.
+
+- `IsDescending()` with no arguments makes every column descending.
+- With no `IsDescending`, every column is ascending.
+- The server refuses `DESC` on a `STRING`, `BYTES` or `ARRAY` column.
+- A GIN index has no key order, so generation fails on a GIN index with a descending column.
+- `EnsureCreated` creates no index of the model, so it has no directions to apply. Use a migration.
+
+Releases before 0.19.12 ignored `IsDescending`, and wrote every column ascending with no error. Indexes made by those releases are ascending in the database. Drop and create such an index again to get its directions.
 
 ## Large values
 

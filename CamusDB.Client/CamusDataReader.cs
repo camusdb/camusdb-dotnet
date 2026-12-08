@@ -42,6 +42,13 @@ public class CamusDataReader : DbDataReader
     /// </summary>
     public CamusCacheMetadata? CacheMetadata { get; }
 
+    /// <summary>
+    /// The warning the server sent with the <c>INSERT</c>, <c>UPDATE</c> or <c>DELETE</c> that produced
+    /// this reader, or <see langword="null"/>. Always null for a query. See
+    /// <see cref="CamusCommand.LastWarning"/>.
+    /// </summary>
+    public string? Warning { get; internal init; }
+
     public CamusDataReader(CamusResultSet resultSet, CamusCacheMetadata? cacheMetadata = null)
         : this(CamusRowSource.Buffered(resultSet), cacheMetadata)
     {

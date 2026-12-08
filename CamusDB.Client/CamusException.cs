@@ -18,4 +18,9 @@ public class CamusException : DbException
     {
         Code = code;
     }
+
+    public CamusException(string code, string message, Exception? innerException) : base(message, innerException)
+    {
+        Code = code;
+    }
 }

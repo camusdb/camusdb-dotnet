@@ -46,7 +46,7 @@ public class CamusInsertCommand : CamusCommand
             TransportInsertRequest request = new()
             {
                 Endpoint = endpoint,
-                Database = builder.Config["Database"],
+                Database = builder.GetDatabase(),
                 Table = GetRequestTarget(),
                 Values = GetCommandParameters(transport.Protocol),
                 TxnIdPT = transaction?.TxnIdPT,

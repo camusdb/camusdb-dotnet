@@ -22,9 +22,9 @@ The driver logs in once (`POST /login` over REST, the `CamusAuth` service over g
 ## Token handling
 
 - **One login per credential set.** The token is cached per process, credentials and server, so a connection pool or EF Core logs in once. Logins are slow on purpose (PBKDF2, 600,000 iterations), and the server allows 20 per account per minute.
-- **Background renewal.** The server reports the token lifetime (`AccessTokenTtl`). At 80% of it the driver logs in again in the background; statements keep the current token and do not wait. A statement waits only when there is no token, or the token reached 95% of its lifetime without renewal. A failed renewal is retried after 5 seconds.
+- **Background renewal.** The server reports the token lifetime (`AccessTokenTtl`). At 80% of it a timer in the driver logs in again in the background, whether a statement arrives or not. Statements keep the current token and do not wait. A statement waits only when there is no token, or the token reached 95% of its lifetime without renewal. A failed renewal is retried after 5 seconds.
 - **No reported expiry.** The driver uses `TokenLifetime` (default 600 seconds; server default 15 minutes), renews at 80%, and never sends the token past it.
-- **Idle apps.** After an idle period longer than the lifetime, the next statement waits for a login.
+- **Idle apps.** The timer renews a token only if a statement used it. If no statement uses a token before its renewal point (80% of the lifetime), the driver lets it expire. The next statement then waits for a login. With the server default of 15 minutes, a gap of up to about 14 minutes between statements never makes a statement wait. A longer gap can.
 - **Rejected token.** After a password change, `DROP USER`, a logout elsewhere or a server restart, the driver logs in again and replays the statement once. This is safe: a rejected request never ran.
 - **`CADB0517` (insufficient privilege) is never retried.** Grant the privilege with `GRANT … ON db.* TO user`.
 

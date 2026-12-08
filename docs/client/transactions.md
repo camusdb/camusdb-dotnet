@@ -23,6 +23,8 @@ await transaction.CommitAsync();
 
 `RollbackAsync()` rolls back. Disposing an unfinished transaction rolls it back, so `await using` never leaves its locks open.
 
+A schema statement with a `Transaction` is part of the transaction when the server setting `transactional_ddl_enabled` is on, and commits at once when it is off. See [DDL in a transaction](databases-and-ddl.md#ddl-in-a-transaction).
+
 ## Pipelined transactions
 
 A pipeline (`tx.CreatePipeline()`) sends several statements of one transaction in one round trip. `QueueReader`/`QueueNonQuery` return each statement's task. `SendAsync` sends the queue. `CommitAsync` sends it plus a commit that runs only if every statement succeeded; do not call `tx.CommitAsync` after it. With `DeferBegin = true` or [learned routing](learned-routing.md), `BEGIN` rides the first send.
@@ -140,7 +142,7 @@ await SerializableRetryHelper.ExecuteAutocommitAsync(async ct =>
 }, maxAttempts: 5, cancellationToken);
 ```
 
-Back-off: `min(20 ms × 2^attempt, 400 ms)` ± 25 % jitter. Other exceptions propagate. Or write the loop yourself:
+Back-off before retry *n*: `min(20 ms × 2^(n − 1), 400 ms)` ± 25 % jitter, so the first retry waits 20 ms, the second 40 ms, and the fifth 320 ms. Before 0.19.10, the first retry waited 40 ms. Other exceptions propagate. Or write the loop yourself:
 
 ```csharp
 const int MaxAttempts = 5;
@@ -164,7 +166,7 @@ while (true)
         await tx.RollbackAsync();
         if (++attempt >= MaxAttempts)
             throw;
-        await Task.Delay(20 * (1 << attempt));
+        await Task.Delay(Math.Min(20 * (1 << (attempt - 1)), 400));
     }
     catch
     {
@@ -173,6 +175,20 @@ while (true)
     }
 }
 ```
+
+### When the answer to a COMMIT does not arrive
+
+The server retries a commit or a rollback with an unknown outcome for up to `transaction_finalize_retry_budget_ms` (15 s by default) before it answers. Thus `CommitAsync` and `RollbackAsync` wait at least 20 s for the answer, also when `Timeout` is lower. A `Timeout` above 20 s applies as it is. If you increase the server budget, set `Timeout` above it.
+
+If the answer does not arrive in that time, the driver sends the same `COMMIT` again on the same transaction, one time. While the first attempt still runs, the server refuses the copy with `CADB0501`, and the driver waits for the first attempt. If the outcome stays unknown, `CommitAsync` throws `CADB0509`, not a timeout:
+
+- The transaction can have committed.
+- Call `CommitAsync` again, or check whether its writes applied.
+- Do not replay the transaction from `BEGIN`.
+
+`RollbackAsync` works the same way. The rollback that `Dispose` sends does not send again. A pipeline that commits uses `Timeout` as it is.
+
+Before 0.19.11, `CommitAsync` and `RollbackAsync` used `Timeout`, and an answer that did not arrive gave `CADB0000`.
 
 ## Commit timestamp
 

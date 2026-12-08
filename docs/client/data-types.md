@@ -72,6 +72,20 @@ REST and gRPC return the same values:
 - `-0.0` keeps its sign in parameters and results.
 - `Infinity`, `-Infinity` and `NaN` work as values and parameters. REST carries them as those strings in float cells. An older server refuses them over REST.
 
+### A type newer than the client
+
+A server can have a column type that this client does not know. Over gRPC, each value has a field for its type. From client 0.19.9, a value in a field that the client does not know throws `CADB0000`:
+
+```
+The server sent a value in gRPC Value field 15, which CamusDB.Client 0.19.9 does not know. The column has a type that is newer than this client. Update CamusDB.Client to read it.
+```
+
+The error comes when the row is read. A `NULL` in such a column reads as `NULL`, because the server sends it as a typed `NULL`. Update CamusDB.Client to a version that knows the type.
+
+Up to 0.19.8, the client read such a value as `NULL` with no error. A tool on an old client, such as camus-dump 0.9.5, lost the `JSONB` and `NUMERIC` values of a newer server that way.
+
+Over REST, the client reads a value of a type that it does not know by its JSON form, with no error. The value can then have the wrong type. Use gRPC, or check the column types with `SHOW COLUMNS`, when a wrong type is a problem.
+
 ### NUMERIC
 
 `NUMERIC` (`DECIMAL`) has fixed precision 38 (total digits) and scale 9 (digits after the point), so `NUMERIC(P, S)` is refused. Range: ±`99999999999999999999999999999.999999999`. Values travel as decimal text, never as doubles.

@@ -228,6 +228,12 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             await batcher.EnqueueRollbackAsync(wire, slot, token).ConfigureAwait(false);
             return null;
         }
+        catch (OperationCanceledException ex) when (token.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            // Our own deadline, not the caller's cancellation. The batcher keeps the transaction on its
+            // stream, so the caller's retry on the same handle finds it.
+            throw FinalizeTimeout.Create(commit, endpoint, timeoutSeconds, ex);
+        }
         catch (RpcException ex)
         {
             throw Translate(endpoint, ex);
@@ -352,7 +358,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             return new NonQueryTransportResult(
                 result.AffectedRows,
                 CamusRoutingAdvice.FromProto(result.Routing),
-                result.ReturningSchema is { } schema ? BuildResultSet(schema, result.ReturningRows) : null);
+                result.ReturningSchema is { } schema ? BuildResultSet(schema, result.ReturningRows) : null,
+                result.Warning);
         }
         catch (RpcException ex)
         {
@@ -578,7 +585,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                         NonQuery = new NonQueryTransportResult(
                             nonQuery.AffectedRows,
                             CamusRoutingAdvice.FromProto(nonQuery.Routing),
-                            nonQuery.ReturningSchema is { } schema ? BuildResultSet(schema, nonQuery.ReturningRows) : null),
+                            nonQuery.ReturningSchema is { } schema ? BuildResultSet(schema, nonQuery.ReturningRows) : null,
+                            nonQuery.Warning),
                     };
                     break;
                 default:
@@ -752,7 +760,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
 
     // ─── Unary (DDL, ping) ──────────────────────────────────────────────────────
 
-    public async Task<bool> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
+    public async Task<DdlTransportResult> ExecuteDdlAsync(TransportSqlRequest request, CancellationToken cancellationToken)
     {
         SqlRequest wire = BuildSqlRequest(request);
         global::Grpc.Core.Metadata? headers = await HeadersAsync(cancellationToken).ConfigureAwait(false);
@@ -766,7 +774,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             ObserveToken(reply.CausalTokenN, reply.CausalTokenL, reply.CausalTokenC);
 
             // A DDL reply with no error means success; the gRPC path surfaces failure as an RpcException.
-            return true;
+            return new DdlTransportResult(success: true, DdlTransportResult.WarningOf(reply.Warning), reply.AffectedRows);
         }
         catch (RpcException ex)
         {

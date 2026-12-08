@@ -87,9 +87,14 @@ internal sealed class BatchNonQueryResult(
     BatchCausalToken token,
     RoutingAdvice? routing = null,
     ResultSchema? returningSchema = null,
-    IReadOnlyList<ResultRow>? returningRows = null)
+    IReadOnlyList<ResultRow>? returningRows = null,
+    string? warning = null)
 {
     public int AffectedRows { get; } = affectedRows;
+
+    /// <summary>The <c>warning</c> of the reply, or null when the server sent none. See
+    /// <see cref="NonQueryTransportResult.Warning"/>.</summary>
+    public string? Warning { get; } = warning;
 
     public BatchCausalToken Token { get; } = token;
 

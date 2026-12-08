@@ -13,5 +13,14 @@ namespace CamusDB.Client;
 internal sealed class CamusExecuteDDLResponse
 {
     [JsonPropertyName("status")]
-    public string? Status { get; set; }    
+    public string? Status { get; set; }
+
+    /// <summary>The rows the statement wrote. See <see cref="DdlTransportResult.AffectedRows"/>.</summary>
+    [JsonPropertyName("rows")]
+    public int Rows { get; set; }
+
+    /// <summary>The warning of a statement that succeeded, or null. See
+    /// <see cref="DdlTransportResult.Warning"/>.</summary>
+    [JsonPropertyName("warning")]
+    public string? Warning { get; set; }
 }

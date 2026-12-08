@@ -1,9 +1,11 @@
 using System.Globalization;
+using System.Text;
 using CamusDB.Client;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.EntityFrameworkCore.Migrations.Operations;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace CamusDB.EntityFrameworkCore;
 
@@ -37,7 +39,41 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         IReadOnlyList<MigrationOperation> operations,
         IModel? model = null,
         MigrationsSqlGenerationOptions options = MigrationsSqlGenerationOptions.Default)
-        => base.Generate(ForeignKeysEnabled ? FoldIndexesIntoCreateTable(operations) : operations, model, options);
+    {
+        IReadOnlyList<MigrationOperation> prepared = ForeignKeysEnabled ? FoldIndexesIntoCreateTable(operations) : operations;
+
+        MigrationTransactionPlan? previous = transactionPlan;
+        transactionPlan = MigrationTransactionPlan.Build(prepared, ForeignKeysEnabled);
+        try
+        {
+            return base.Generate(prepared, model, options);
+        }
+        finally
+        {
+            transactionPlan = previous;
+        }
+    }
+
+    /// <summary>
+    /// Which commands of the current
+    /// <see cref="Generate(IReadOnlyList{MigrationOperation}, IModel?, MigrationsSqlGenerationOptions)"/> call
+    /// run outside the migration transaction. Null when one operation is generated on its own.
+    /// </summary>
+    private MigrationTransactionPlan? transactionPlan;
+
+    /// <summary>
+    /// True when the command of <paramref name="operation"/> runs outside the migration transaction. With no
+    /// plan nothing is known about the operations before it, so it runs outside.
+    /// </summary>
+    private bool RunsOutsideTransaction(MigrationOperation operation)
+        => transactionPlan is null || transactionPlan.RunsOutside(operation);
+
+    /// <summary>
+    /// True when an <c>ADD COLUMN</c> gives no existing row a value: a nullable column with no default.
+    /// An older row reads NULL for such a column, so the server adds it without a fill.
+    /// </summary>
+    internal static bool NeedsNoRowWork(AddColumnOperation column)
+        => column.IsNullable && column.DefaultValue is null && string.IsNullOrEmpty(column.DefaultValueSql);
 
     private static IReadOnlyList<MigrationOperation> FoldIndexesIntoCreateTable(IReadOnlyList<MigrationOperation> operations)
     {
@@ -83,7 +119,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     }
 
     /// <summary>A <c>CreateTable</c> and the <c>CreateIndex</c> operations folded into it.</summary>
-    private sealed class CreateTableWithIndexesOperation(CreateTableOperation table, IReadOnlyList<CreateIndexOperation> indexes)
+    internal sealed class CreateTableWithIndexesOperation(CreateTableOperation table, IReadOnlyList<CreateIndexOperation> indexes)
         : MigrationOperation
     {
         public CreateTableOperation Table { get; } = table;
@@ -172,7 +208,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.AppendLine(",")
                    .Append(IsGinIndex(index) ? "INVERTED INDEX " : index.IsUnique ? "UNIQUE KEY " : "KEY ")
                    .Append(helper.DelimitIdentifier(index.Name))
-                   .Append(" (").Append(DelimitList(index.Columns)).Append(")");
+                   .Append(" (").Append(IndexColumnList(index)).Append(")");
 
             if (index[CamusAnnotationNames.IndexComment] is string indexComment)
                 builder.Append(" COMMENT ").Append(CamusCommentSyntax.Literal(indexComment, $"index '{index.Table}.{index.Name}'"));
@@ -227,7 +263,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append(" COMMENT ").Append(CamusCommentSyntax.Literal(operation.Comment, $"column '{operation.Table}.{operation.Name}'"));
 
         if (terminate)
-            builder.EndCommand();
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     protected override void Generate(
@@ -261,13 +297,13 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" ON ")
                .Append(helper.DelimitIdentifier(operation.Table))
                .Append(gin ? " USING GIN (" : " (")
-               .Append(string.Join(", ", operation.Columns.Select(c => helper.DelimitIdentifier(c))))
+               .Append(IndexColumnList(operation))
                .Append(")");
 
         if (!terminate)
             return;
 
-        builder.EndCommand();
+        builder.EndCommand(RunsOutsideTransaction(operation));
 
         // CamusDB has no inline COMMENT clause on standalone CREATE INDEX — only on the inline
         // KEY form inside CREATE TABLE — so the comment goes out as its own statement.
@@ -373,7 +409,8 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     // CamusDB cannot change a column's stored type in place, but it does support toggling a column's
     // NOT NULL constraint (ALTER COLUMN ... SET/DROP NOT NULL), changing its storage strategy
     // (ALTER COLUMN ... SET STORAGE) and re-describing it (COMMENT ON COLUMN). Map those three; reject
-    // anything that would require rewriting the column's type.
+    // anything that would require rewriting the column's type. The NOT NULL and the storage commands can run
+    // outside the migration transaction (see MigrationTransactionPlan); the comment stays in it.
     protected override void Generate(AlterColumnOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
         var helper = Dependencies.SqlGenerationHelper;
@@ -405,7 +442,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                    .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
                    .Append(operation.IsNullable ? " DROP NOT NULL" : " SET NOT NULL");
-            builder.EndCommand();
+            builder.EndCommand(RunsOutsideTransaction(operation));
         }
 
         // SET STORAGE changes the form of future writes only; the rows already stored keep their form
@@ -416,7 +453,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                    .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
                    .Append(" SET STORAGE ").Append((storage ?? CamusColumnStorage.Extended).ToSql());
-            builder.EndCommand();
+            builder.EndCommand(transactionPlan is null || transactionPlan.RunsStorageOutside(operation));
         }
 
         if (commentChanged)
@@ -453,7 +490,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append(" STORAGE ").Append(storage.ToSql());
     }
 
-    private static CamusColumnStorage? GetStorage(ColumnOperation column)
+    internal static CamusColumnStorage? GetStorage(ColumnOperation column)
         => column[CamusAnnotationNames.ColumnStorage] switch
         {
             null => null,
@@ -527,6 +564,11 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     /// of the table first: a row without a parent fails the statement with <c>CADB0304</c>, and nothing
     /// stays behind. See <see cref="CamusForeignKeySyntax"/> for the referential actions.
     /// </summary>
+    /// <remarks>
+    /// <see cref="MigrationTransactionPlan"/> decides whether the command stays in the migration transaction.
+    /// With <c>transactional_ddl_enabled</c> on, the server enforces the constraint for every transaction from
+    /// the statement on, and a rollback of the migration removes it.
+    /// </remarks>
     protected override void Generate(AddForeignKeyOperation operation, IModel? model, MigrationCommandListBuilder builder, bool terminate = true)
     {
         if (!ForeignKeysEnabled)
@@ -536,7 +578,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" ADD ").Append(ForeignKeyConstraint(operation));
 
         if (terminate)
-            builder.EndCommand();
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // DROP CONSTRAINT finds a constraint by name across CHECK, named NOT NULL and FOREIGN KEY. It also
@@ -551,7 +593,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
                .Append(" DROP CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name));
 
         if (terminate)
-            builder.EndCommand();
+            builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     private static string ForeignKeyConstraint(AddForeignKeyOperation operation)
@@ -562,6 +604,43 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             operation.PrincipalColumns,
             operation.OnDelete,
             operation.OnUpdate);
+
+    /// <summary>
+    /// The key columns of an index, each followed by <c>DESC</c> when the model orders it descending.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="CreateIndexOperation.IsDescending"/> follows EF Core's rule: <c>null</c> means every
+    /// column ascending, an empty array means every column descending, and otherwise one value per
+    /// column; the operation itself refuses any other length. Before this, the direction was dropped and every index came out ascending, with no error.
+    /// The server refuses <c>DESC</c> on a type it cannot encode descending; that error is left to the
+    /// server, which knows the column types. A GIN index has no key order, so a direction on one is
+    /// refused here.
+    /// </remarks>
+    private string IndexColumnList(CreateIndexOperation operation)
+    {
+        bool[]? descending = operation.IsDescending;
+        if (descending is null)
+            return DelimitList(operation.Columns);
+
+        bool anyDescending = descending.Length == 0 || descending.Contains(true);
+        if (anyDescending && CamusIndexBuilderExtensions.IsGinMethod(operation[CamusAnnotationNames.IndexMethod]))
+            throw new InvalidOperationException(
+                $"The index '{operation.Name}' on '{operation.Table}' is a GIN index and has a descending column. A GIN index has no key order.");
+
+        ISqlGenerationHelper helper = Dependencies.SqlGenerationHelper;
+        StringBuilder columns = new();
+        for (int i = 0; i < operation.Columns.Length; i++)
+        {
+            if (i > 0)
+                columns.Append(", ");
+
+            columns.Append(helper.DelimitIdentifier(operation.Columns[i]));
+            if (descending.Length == 0 || descending[i])
+                columns.Append(" DESC");
+        }
+
+        return columns.ToString();
+    }
 
     private string DelimitList(IEnumerable<string> names)
         => string.Join(", ", names.Select(n => Dependencies.SqlGenerationHelper.DelimitIdentifier(n)));
@@ -579,7 +658,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         builder.Append("CREATE UNIQUE INDEX ").Append(helper.DelimitIdentifier(operation.Name))
                .Append(" ON ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" (").Append(DelimitList(operation.Columns)).Append(")");
-        builder.EndCommand();
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     protected override void Generate(DropUniqueConstraintOperation operation, IModel? model, MigrationCommandListBuilder builder)
@@ -596,7 +675,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" ADD CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name))
                .Append(" CHECK (").Append(operation.Sql).Append(")");
-        builder.EndCommand();
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // CamusDB resolves DROP CONSTRAINT against both CHECK and named NOT NULL constraints by name.
@@ -605,7 +684,7 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         var helper = Dependencies.SqlGenerationHelper;
         builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" DROP CONSTRAINT ").Append(helper.DelimitIdentifier(operation.Name));
-        builder.EndCommand();
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     // CamusDB has no schemas, so the Schema of every sequence operation is ignored, as it is for tables.
