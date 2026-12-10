@@ -41,6 +41,13 @@ namespace CamusDB.Client.Auth;
 /// randomized wait, a few times, before the refusal reaches the caller. See
 /// <see cref="DefaultBusyLoginRetryDelays"/>.</para>
 ///
+/// <para><b>Rate limit.</b> A login the server refuses by its rate limit carries the time until the limit
+/// starts a new window (<see cref="CamusException.RetryAfter"/>). The provider does not send that login
+/// again. It holds the refusal until that time, and a statement that needs a token in that time gets the
+/// refusal at once, with no login of its own. Without the hold, each statement that waited on the gate
+/// sent its own logins, the server counted each one, and the refusals grew for as long as statements
+/// waited. See <see cref="HoldRefusal"/>.</para>
+///
 /// <para>A token supplied directly (<c>AccessToken=</c>) is used verbatim and never renewed — the driver
 /// has no password to mint a replacement with, so a <c>CADB0516</c> on that path is surfaced to the
 /// caller rather than retried.</para>
@@ -144,9 +151,11 @@ internal sealed class CamusTokenProvider
     /// refuses a login rather than queue it when every key-derivation slot is in use, and a refused login runs
     /// no statement, so sending it again is always safe. Only the driver can do that: the login runs inside
     /// the statement that needed the token, and that statement may belong to an explicit transaction that
-    /// cannot be replayed alone. The list is short because the same code also reports the per-account login
-    /// rate limit, which a few seconds do not clear. Each wait is randomized between half and one and a half
-    /// times its value, so many clients refused together do not return together.
+    /// cannot be replayed alone. The list is short because an older server also reports its login rate limit
+    /// with the same code and no retry time, and a few seconds do not clear that limit. A refusal that carries
+    /// a retry time is the rate limit, and it is held instead (see <see cref="HoldRefusal"/>). Each wait is
+    /// randomized between half and one and a half times its value, so many clients refused together do not
+    /// return together.
     /// </summary>
     internal static readonly IReadOnlyList<TimeSpan> DefaultBusyLoginRetryDelays =
     [
@@ -158,6 +167,17 @@ internal sealed class CamusTokenProvider
     /// <summary>The waits this provider uses; see <see cref="DefaultBusyLoginRetryDelays"/>. Tests set them
     /// to zero.</summary>
     internal IReadOnlyList<TimeSpan> BusyLoginRetryDelays { get; set; } = DefaultBusyLoginRetryDelays;
+
+    /// <summary>The longest time the provider holds a refusal, whatever retry time the server sends. It bounds
+    /// the effect of a wrong value. The server's login windows are one minute long.</summary>
+    internal static readonly TimeSpan MaxRefusalHold = TimeSpan.FromMinutes(2);
+
+    /// <summary>A login refusal held until <see cref="Until"/>; see <see cref="HoldRefusal"/>.</summary>
+    private sealed record HeldRefusal(CamusException Refusal, DateTimeOffset Until);
+
+    // Written under the gate by LoginLockedAsync, read without a lock by GetTokenAsync. Null when no
+    // refusal is held.
+    private HeldRefusal? heldRefusal;
 
     // 1 while a background renewal is queued or running, so at most one is in flight per provider.
     private int renewing;
@@ -221,12 +241,17 @@ internal sealed class CamusTokenProvider
         if (TryGetCached(out string? cached, out bool enabled) || !enabled)
             return cached;
 
+        ThrowIfRefusalHeld();
+
         await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             // A caller that queued behind the winner finds the token it minted.
             if (TryGetCached(out cached, out enabled) || !enabled)
                 return cached;
+
+            // A caller that queued behind a login the rate limit refused gets that refusal.
+            ThrowIfRefusalHeld();
 
             CamusCredentials current = Volatile.Read(ref state).Credentials;
 
@@ -301,8 +326,12 @@ internal sealed class CamusTokenProvider
             // The old token is still valid, so nothing has failed yet: statements keep sending it, and the timer
             // or a later statement tries again after the delay. If the token expires first, the next statement
             // logs in itself and surfaces the error.
-            Interlocked.Exchange(ref renewalRetryAfterTicks, (clock.GetUtcNow() + BackgroundRenewalRetryDelay).UtcTicks);
-            ScheduleRenewal(BackgroundRenewalRetryDelay);
+            TimeSpan retryDelay = BackgroundRenewalRetryDelay;
+            if (ex is CamusException { RetryAfter: { } retryAfter } && retryAfter > retryDelay)
+                retryDelay = retryAfter < MaxRefusalHold ? retryAfter : MaxRefusalHold;
+
+            Interlocked.Exchange(ref renewalRetryAfterTicks, (clock.GetUtcNow() + retryDelay).UtcTicks);
+            ScheduleRenewal(retryDelay);
             CamusMetrics.RecordLogin(CamusMetrics.LoginMode.Background, (ex as CamusException)?.Code ?? ex.GetType().FullName);
         }
         finally
@@ -341,6 +370,9 @@ internal sealed class CamusTokenProvider
         {
             lock (stateLock)
                 Volatile.Write(ref state, state with { Credentials = CamusCredentials.FromPassword(user, password), Token = null });
+
+            // An explicit login is the caller's own decision, and it may name other credentials.
+            Volatile.Write(ref heldRefusal, null);
 
             try
             {
@@ -408,11 +440,19 @@ internal sealed class CamusTokenProvider
                     .ConfigureAwait(false);
                 break;
             }
+            catch (CamusException ex) when (ex.Code == CamusAuthErrorCodes.TooManyAuthAttempts && ex.RetryAfter is { } retryAfter)
+            {
+                // The rate limit: a login sent before the retry time is refused again.
+                HoldRefusal(ex, retryAfter);
+                throw;
+            }
             catch (CamusException ex) when (ex.Code == CamusAuthErrorCodes.TooManyAuthAttempts && attempt < retryDelays.Count)
             {
                 await Task.Delay(Jitter(retryDelays[attempt]), cancellationToken).ConfigureAwait(false);
             }
         }
+
+        Volatile.Write(ref heldRefusal, null);
 
         (TimeSpan renewAfter, TimeSpan expiresAfter) = Deadlines(minted.ExpiresIn);
 
@@ -489,6 +529,46 @@ internal sealed class CamusTokenProvider
     {
         if (Volatile.Read(ref usedSinceLogin) == 0)
             Volatile.Write(ref usedSinceLogin, 1);
+    }
+
+    /// <summary>
+    /// Holds a refusal by the server's login rate limit until its retry time, capped at
+    /// <see cref="MaxRefusalHold"/>. Until then <see cref="GetTokenAsync"/> throws the refusal to each
+    /// statement that needs a token, and sends no login.
+    ///
+    /// <para>The server counts every login it refuses, so a login sent in this time only extends the
+    /// refusals. A held refusal affects only a statement that has no usable token: a token from before
+    /// the refusal is still sent until it expires. The hold ends early when a login succeeds and when the
+    /// caller logs in explicitly. Its end is randomized up to a tenth later, so the providers of one process
+    /// that one window refused do not all log in at the instant the next window starts.</para>
+    ///
+    /// <para>Caller holds the gate.</para>
+    /// </summary>
+    private void HoldRefusal(CamusException refusal, TimeSpan retryAfter)
+    {
+        if (retryAfter > MaxRefusalHold)
+            retryAfter = MaxRefusalHold;
+
+        TimeSpan hold = retryAfter + retryAfter * (0.1 * Random.Shared.NextDouble());
+
+        Volatile.Write(ref heldRefusal, new HeldRefusal(refusal, clock.GetUtcNow() + hold));
+    }
+
+    /// <summary>
+    /// Throws the held refusal while it is held: a new <see cref="CamusException"/> with the same code and
+    /// message, and <see cref="CamusException.RetryAfter"/> set to the time that remains. A new exception
+    /// for each caller, so that callers do not share one stack trace.
+    /// </summary>
+    private void ThrowIfRefusalHeld()
+    {
+        if (Volatile.Read(ref heldRefusal) is not { } held)
+            return;
+
+        TimeSpan remaining = held.Until - clock.GetUtcNow();
+        if (remaining <= TimeSpan.Zero)
+            return;
+
+        throw new CamusException(held.Refusal.Code, held.Refusal.Message) { RetryAfter = remaining };
     }
 
     private static TimeSpan Jitter(TimeSpan delay) =>

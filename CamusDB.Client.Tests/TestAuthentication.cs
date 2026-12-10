@@ -6,8 +6,11 @@
  * required — nothing here opens a connection.
  */
 
+using System.Net;
 using CamusDB.Client.Auth;
 using CamusDB.Client.Transport;
+using Flurl.Http.Testing;
+using Grpc.Core;
 
 namespace CamusDB.Client.Tests;
 
@@ -713,6 +716,186 @@ public class TestAuthentication
         Assert.Equal(4, login.Started);
     }
 
+    // ─── Rate limit ───────────────────────────────────────────────────────────
+
+    private static readonly TimeSpan WindowLeft = TimeSpan.FromSeconds(30);
+
+    // The hold ends at most a tenth after the retry time; one second more is past it for any jitter.
+    private static readonly TimeSpan PastTheHold = WindowLeft * 1.1 + TimeSpan.FromSeconds(1);
+
+    [Fact]
+    public async Task ARateLimitedLoginIsNotSentAgainUntilItsRetryTime()
+    {
+        FakeLoginClient login = new() { RateLimitedLeft = 1, RateLimitRetryAfter = WindowLeft };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+        provider.BusyLoginRetryDelays = NoWait;
+
+        CamusException first = await Assert.ThrowsAsync<CamusException>(() => provider.GetTokenAsync(default).AsTask());
+        Assert.Equal(CamusAuthErrorCodes.TooManyAuthAttempts, first.Code);
+        Assert.Equal(1, login.Started);       // no quick retries: they cannot clear a rate limit
+
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        CamusException held = await Assert.ThrowsAsync<CamusException>(() => provider.GetTokenAsync(default).AsTask());
+        Assert.Equal(CamusAuthErrorCodes.TooManyAuthAttempts, held.Code);
+        Assert.Equal(first.Message, held.Message);
+        Assert.NotNull(held.RetryAfter);
+        Assert.InRange(held.RetryAfter!.Value, WindowLeft - TimeSpan.FromSeconds(10), PastTheHold);
+        Assert.Equal(1, login.Started);       // the held refusal sent no login
+
+        clock.Advance(PastTheHold);
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        Assert.Equal(2, login.Started);
+    }
+
+    [Fact]
+    public async Task CallersQueuedBehindARateLimitedLoginGetTheRefusalWithNoLoginOfTheirOwn()
+    {
+        FakeLoginClient login = new() { RateLimitedLeft = int.MaxValue, RateLimitRetryAfter = WindowLeft, Gate = new TaskCompletionSource() };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+        provider.BusyLoginRetryDelays = NoWait;
+
+        Task<string?>[] callers = Enumerable
+            .Range(0, 16)
+            .Select(_ => provider.GetTokenAsync(default).AsTask())
+            .ToArray();
+
+        login.Gate.SetResult();
+
+        foreach (Task<string?> caller in callers)
+        {
+            CamusException refusal = await Assert.ThrowsAsync<CamusException>(() => caller);
+            Assert.Equal(CamusAuthErrorCodes.TooManyAuthAttempts, refusal.Code);
+        }
+
+        // Before the hold, each queued caller sent its own logins: 16 callers made up to 64 attempts.
+        Assert.Equal(1, login.Started);
+    }
+
+    [Fact]
+    public async Task ABusyRefusalIsNotHeld()
+    {
+        // A busy refusal carries no retry time. The next caller logs in at once, as before.
+        FakeLoginClient login = new() { BusyLeft = NoWait.Length + 1 };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+        provider.BusyLoginRetryDelays = NoWait;
+
+        await Assert.ThrowsAsync<CamusException>(() => provider.GetTokenAsync(default).AsTask());
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        Assert.Equal(NoWait.Length + 2, login.Started);
+    }
+
+    [Fact]
+    public async Task TheHoldIsCappedWhateverRetryTimeTheServerSends()
+    {
+        FakeLoginClient login = new() { RateLimitedLeft = 1, RateLimitRetryAfter = TimeSpan.FromDays(1) };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        await Assert.ThrowsAsync<CamusException>(() => provider.GetTokenAsync(default).AsTask());
+
+        clock.Advance(CamusTokenProvider.MaxRefusalHold * 1.1 + TimeSpan.FromSeconds(1));
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        Assert.Equal(2, login.Started);
+    }
+
+    [Fact]
+    public async Task AnExplicitLoginIsSentDuringAHoldAndItsSuccessEndsTheHold()
+    {
+        FakeLoginClient login = new() { RateLimitedLeft = 1, RateLimitRetryAfter = WindowLeft };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+
+        await Assert.ThrowsAsync<CamusException>(() => provider.GetTokenAsync(default).AsTask());
+
+        Assert.Equal("token-1", await provider.LoginAsync("admin", "secret", default));
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        Assert.Equal(2, login.Started);
+    }
+
+    [Fact]
+    public async Task ABackgroundRenewalRefusedByTheRateLimitWaitsForTheRetryTime()
+    {
+        FakeLoginClient login = new() { ExpiresIn = TimeSpan.FromMinutes(15) };
+        TestClock clock = new(DateTimeOffset.UnixEpoch);
+        CamusTokenProvider provider = Provider(login, CamusCredentials.FromPassword("admin", "secret"), clock: clock);
+        provider.BusyLoginRetryDelays = NoWait;
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+
+        login.RateLimitedLeft = 1;
+        login.RateLimitRetryAfter = WindowLeft;
+        clock.Advance(TimeSpan.FromMinutes(13));        // past 80% of 15 min, before 95%
+
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        await WaitUntil(() => login.Started == 2 && !provider.RenewalInFlight);
+
+        // Inside the retry time the old token is still sent, and no renewal starts.
+        clock.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        Assert.False(provider.RenewalInFlight);
+        Assert.Equal(2, login.Started);
+
+        clock.Advance(WindowLeft);
+        Assert.Equal("token-1", await provider.GetTokenAsync(default));
+        await WaitUntil(() => provider.CurrentToken == "token-2");
+        Assert.Equal(3, login.Started);
+    }
+
+    [Fact]
+    public void TheGrpcRetryAfterTrailerIsRead()
+    {
+        RpcException refused = new(
+            new global::Grpc.Core.Status(StatusCode.ResourceExhausted, "Too many authentication attempts from this address; retry later"),
+            new global::Grpc.Core.Metadata
+            {
+                { "camus-error-code", "CADB0518" },
+                { "camus-error-message", "Too many authentication attempts from this address; retry later" },
+                { "camus-retry-after-ms", "1500" },
+            });
+
+        CamusException ex = GrpcTransport.TranslateFailure(null, "http://localhost:5096", refused);
+
+        Assert.Equal(CamusAuthErrorCodes.TooManyAuthAttempts, ex.Code);
+        Assert.Equal(TimeSpan.FromMilliseconds(1500), ex.RetryAfter);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("0")]
+    [InlineData("-5")]
+    [InlineData("1.5")]
+    [InlineData("soon")]
+    public void AMalformedRetryAfterTrailerIsIgnored(string? value)
+    {
+        Assert.Null(GrpcTransport.ParseRetryAfterMs(value));
+    }
+
+    [Fact]
+    public async Task TheHttpRetryAfterHeaderIsRead()
+    {
+        using HttpTest httpTest = new();
+        httpTest.ForCallsTo("http://localhost:9541/login").RespondWith(
+            """{"status":"failed","code":"CADB0518","message":"Too many authentication attempts for this account; retry later"}""",
+            429,
+            headers: new { Retry_After = "30" });
+
+        RestLoginClient client = new(HttpVersion.Version11);
+
+        CamusException ex = await Assert.ThrowsAsync<CamusException>(
+            () => client.LoginAsync("http://localhost:9541", "admin", "secret", 10, default));
+
+        Assert.Equal(CamusAuthErrorCodes.TooManyAuthAttempts, ex.Code);
+        Assert.Equal(TimeSpan.FromSeconds(30), ex.RetryAfter);
+    }
+
     // ─── Fixtures ─────────────────────────────────────────────────────────────
 
     private static CamusTokenProvider Provider(
@@ -765,6 +948,13 @@ public class TestAuthentication
         /// <summary>How many of the next logins the server refuses as busy (<c>CADB0518</c>).</summary>
         public int BusyLeft;
 
+        /// <summary>How many of the next logins the server refuses by its rate limit (<c>CADB0518</c> with
+        /// <see cref="RateLimitRetryAfter"/>).</summary>
+        public int RateLimitedLeft;
+
+        /// <summary>The retry time a rate-limit refusal carries.</summary>
+        public TimeSpan RateLimitRetryAfter { get; set; }
+
         /// <summary>The code of the next failures, when <see cref="FailureCode"/> is set; otherwise an HTTP failure.</summary>
         public string? FailureCode { get; init; }
 
@@ -780,6 +970,12 @@ public class TestAuthentication
 
             if (Interlocked.Decrement(ref BusyLeft) >= 0)
                 throw new CamusException(CamusAuthErrorCodes.TooManyAuthAttempts, "Authentication is busy; retry shortly");
+
+            if (Interlocked.Decrement(ref RateLimitedLeft) >= 0)
+                throw new CamusException(CamusAuthErrorCodes.TooManyAuthAttempts, "Too many authentication attempts for this account; retry later")
+                {
+                    RetryAfter = RateLimitRetryAfter,
+                };
 
             if (Interlocked.Decrement(ref FailuresLeft) >= 0)
             {

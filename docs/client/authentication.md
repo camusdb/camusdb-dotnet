@@ -26,6 +26,8 @@ The driver logs in once (`POST /login` over REST, the `CamusAuth` service over g
 - **No reported expiry.** The driver uses `TokenLifetime` (default 600 seconds; server default 15 minutes), renews at 80%, and never sends the token past it.
 - **Idle apps.** The timer renews a token only if a statement used it. If no statement uses a token before its renewal point (80% of the lifetime), the driver lets it expire. The next statement then waits for a login. With the server default of 15 minutes, a gap of up to about 14 minutes between statements never makes a statement wait. A longer gap can.
 - **Rejected token.** After a password change, `DROP USER`, a logout elsewhere or a server restart, the driver logs in again and replays the statement once. This is safe: a rejected request never ran.
+- **Busy server.** When every password check slot on the server is in use, the server refuses the login as busy (`CADB0518`). The driver sends the login again after about 250 ms, 750 ms and 1.5 s, then gives the refusal to the statement.
+- **Rate limit.** A login refused by the server's rate limit (`CADB0518`) carries the time until the limit starts a new window. The driver does not send that login again before then. In that time, a statement that has no token gets the same refusal at once, with no login of its own, and `CamusException.RetryAfter` tells it how long remains. A statement that still has a valid token is not affected. A login that succeeds, or an explicit `LoginAsync`, ends the hold. The driver holds a refusal for 2 minutes at most.
 - **`CADB0517` (insufficient privilege) is never retried.** Grant the privilege with `GRANT … ON db.* TO user`.
 
 ## Authenticating explicitly
@@ -89,7 +91,7 @@ CamusConnectionStringBuilder builder = new(
 | --- | --- | --- |
 | `CADB0516` | 401 | Authentication failed: bad or expired token, unknown user, or wrong password. One code for all, so replies do not reveal accounts. |
 | `CADB0517` | 403 | The user lacks a privilege the statement needs on a table. |
-| `CADB0518` | 429 | Too many login attempts for the account. |
+| `CADB0518` | 429 | The server refused the login: too many login attempts for the account or from the address, or every password check slot is busy. A rate-limit refusal carries `CamusException.RetryAfter`. |
 | `CADB0519` | 400 | Credentials over plain HTTP where TLS is required. |
 
 ## Managing users

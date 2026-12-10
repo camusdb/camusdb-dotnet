@@ -1318,6 +1318,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
     {
         string? code = null;
         string? message = null;
+        TimeSpan? retryAfter = null;
 
         foreach (global::Grpc.Core.Metadata.Entry entry in ex.Trailers)
         {
@@ -1325,10 +1326,12 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                 code = entry.Value;
             else if (string.Equals(entry.Key, "camus-error-message", StringComparison.OrdinalIgnoreCase))
                 message = entry.Value;
+            else if (string.Equals(entry.Key, "camus-retry-after-ms", StringComparison.OrdinalIgnoreCase))
+                retryAfter = ParseRetryAfterMs(entry.Value);
         }
 
         if (!string.IsNullOrEmpty(code))
-            return new CamusException(code, CamusErrorText.Sanitize(message));
+            return new CamusException(code, CamusErrorText.Sanitize(message)) { RetryAfter = retryAfter };
 
         // Sanitized for the same reason the REST translator sanitizes its bodies: this text is written by
         // the far end and is logged verbatim by the caller.
@@ -1343,6 +1346,15 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             _ => new CamusException("CADB0000", detail),
         };
     }
+
+    /// <summary>
+    /// Reads the <c>camus-retry-after-ms</c> trailer: a whole number of milliseconds. A value that is not a
+    /// positive number is ignored, so a malformed trailer leaves the error as it would be without one.
+    /// </summary>
+    internal static TimeSpan? ParseRetryAfterMs(string? value) =>
+        long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long ms) && ms > 0
+            ? TimeSpan.FromMilliseconds(ms)
+            : null;
 
     public void Dispose()
     {

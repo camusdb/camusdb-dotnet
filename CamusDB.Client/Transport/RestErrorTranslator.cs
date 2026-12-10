@@ -35,7 +35,10 @@ internal static class RestErrorTranslator
                 CamusErrorResponse? errorResponse = JsonSerializer.Deserialize(response, CamusJsonSerializerContext.Default.CamusErrorResponse);
 
                 if (errorResponse is not null)
-                    return new CamusException(errorResponse.Code ?? "CADB0000", CamusErrorText.Sanitize(errorResponse.Message));
+                    return new CamusException(errorResponse.Code ?? "CADB0000", CamusErrorText.Sanitize(errorResponse.Message))
+                    {
+                        RetryAfter = ReadRetryAfter(ex),
+                    };
             }
             catch (JsonException)
             {
@@ -45,5 +48,19 @@ internal static class RestErrorTranslator
         }
 
         return new CamusException("CADB0000", CamusErrorText.Sanitize(ex.Message));
+    }
+
+    /// <summary>
+    /// Reads the HTTP <c>Retry-After</c> header in its seconds form. The server sends it on a login refused
+    /// by its rate limiter. The date form and any value that is not a positive number are ignored.
+    /// </summary>
+    internal static TimeSpan? ReadRetryAfter(FlurlHttpException ex)
+    {
+        if (ex.Call?.Response?.Headers is not { } headers || !headers.TryGetFirst("Retry-After", out string? value))
+            return null;
+
+        return long.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long seconds) && seconds > 0
+            ? TimeSpan.FromSeconds(seconds)
+            : null;
     }
 }
