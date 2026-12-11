@@ -42,6 +42,14 @@ public static class CamusTelemetry
     /// <summary>The name of the <see cref="Meter"/> that emits the driver's metrics.</summary>
     public const string MeterName = "CamusDB.Client";
 
+    /// <summary>
+    /// The name of the <see cref="Meter"/> that emits the round-trip profile of the batched gRPC
+    /// transport: the time of each operation in the driver's queue, on the connection and the server,
+    /// and before its caller resumes. It is apart from <see cref="MeterName"/> because it records
+    /// several measurements for every operation. Enable it to diagnose latency, not for monitoring.
+    /// </summary>
+    public const string RoundTripMeterName = "CamusDB.Client.RoundTrip";
+
     private static readonly string? Version = typeof(CamusTelemetry).Assembly.GetName().Version?.ToString();
 
     internal static readonly ActivitySource Source = new(ActivitySourceName, Version);

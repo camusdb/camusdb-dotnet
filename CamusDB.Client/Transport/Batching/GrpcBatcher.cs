@@ -7,6 +7,7 @@
  */
 
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using CamusDB.Grpc;
 
 namespace CamusDB.Client.Transport.Batching;
@@ -163,12 +164,18 @@ internal sealed class GrpcBatcher : IAsyncDisposable
         PendingOp? start = null;
         bool conditionalCommit = false;
         PipelineGroup group = new(items);
+        long enqueuedAt = CamusRoundTripProfile.Now();
 
         for (int i = 0; i < ops.Count; i++)
         {
             PipelineOp source = ops[i];
             int id = Interlocked.Increment(ref requestIdSeq);
-            PendingOp op = new(id, source.Kind, HandleKey(source.Request.TxnHandle)) { Owner = this };
+            PendingOp op = new(id, source.Kind, HandleKey(source.Request.TxnHandle))
+            {
+                Owner = this,
+                EnqueuedAt = enqueuedAt,
+                AwaitedElsewhere = true,
+            };
             BatchExecuteRequest wire = new() { RequestId = id, Kind = source.Kind, Request = source.Request };
 
             if (i == 0 && source.Kind == BatchStatementKind.Start)
@@ -237,10 +244,17 @@ internal sealed class GrpcBatcher : IAsyncDisposable
 
         BatchExecuteRequest wire = new() { RequestId = id, Kind = kind, Request = request };
         Slot target = slots[slot];
+        op.EnqueuedAt = CamusRoundTripProfile.Now();
         target.Inbox.Enqueue(new QueuedItem(wire, op, expectedTransportId));
         TryStartPump(target);
 
         object? result = await op.Promise.Task.ConfigureAwait(false);
+
+        if (op.EnqueuedAt != 0)
+            CamusRoundTripProfile.Record(
+                kind, op.InTransaction, op.EnqueuedAt, Volatile.Read(ref op.SendStartAt), Volatile.Read(ref op.AnsweredAt),
+                Stopwatch.GetTimestamp());
+
         return ((T)result!, op.TransportId);
     }
 
@@ -710,10 +724,15 @@ internal sealed class GrpcBatcher : IAsyncDisposable
                     frame.Items.Add(item.Request);
             }
 
+            long sendStartAt = StampSendStart(slot.Run);
+
             if (frame.Items.Count == 1)
                 await slot.RunLease!.Transport.SendAsync(frame.Items[0], shutdown.Token).ConfigureAwait(false);
             else if (frame.Items.Count > 1)
                 await slot.RunLease!.Transport.SendAsync(frame, shutdown.Token).ConfigureAwait(false);
+
+            if (sendStartAt != 0)
+                RecordSend(slot.Run, sendStartAt);
         }
         catch (Exception ex)
         {
@@ -734,11 +753,51 @@ internal sealed class GrpcBatcher : IAsyncDisposable
     {
         try
         {
+            long sendStartAt = op.EnqueuedAt != 0 ? Stopwatch.GetTimestamp() : 0;
+            Volatile.Write(ref op.SendStartAt, sendStartAt);
+
             await lease.Transport.SendAsync(request, shutdown.Token).ConfigureAwait(false);
+
+            if (sendStartAt != 0)
+                CamusRoundTripProfile.RecordSend(op.Kind, op.InTransaction, sendStartAt, Stopwatch.GetTimestamp());
         }
         catch (Exception ex)
         {
             Fault(op, ex);
+        }
+    }
+
+    /// <summary>
+    /// Stamps the start of the stream write on every profiled op of the run, and returns that
+    /// timestamp, or 0 when the run holds no profiled op. The stamp is set before the write because
+    /// the answer can arrive, and the caller can read the stamp, before the write returns.
+    /// </summary>
+    private static long StampSendStart(List<QueuedItem> run)
+    {
+        long sendStartAt = 0;
+
+        foreach (QueuedItem item in run)
+        {
+            if (item.Op.EnqueuedAt == 0)
+                continue;
+
+            if (sendStartAt == 0)
+                sendStartAt = Stopwatch.GetTimestamp();
+
+            Volatile.Write(ref item.Op.SendStartAt, sendStartAt);
+        }
+
+        return sendStartAt;
+    }
+
+    private static void RecordSend(List<QueuedItem> run, long sendStartAt)
+    {
+        long sendEndAt = Stopwatch.GetTimestamp();
+
+        foreach (QueuedItem item in run)
+        {
+            if (item.Op.EnqueuedAt != 0)
+                CamusRoundTripProfile.RecordSend(item.Op.Kind, item.Op.InTransaction, sendStartAt, sendEndAt);
         }
     }
 
@@ -1008,6 +1067,18 @@ internal sealed class GrpcBatcher : IAsyncDisposable
 
         Release(op);
         op.Dispose();
+
+        if (op.EnqueuedAt != 0)
+        {
+            long answeredAt = Stopwatch.GetTimestamp();
+            Volatile.Write(ref op.AnsweredAt, answeredAt);
+
+            // The caller of a pipeline awaits its ops outside the batcher, so nothing records them later.
+            if (op.AwaitedElsewhere)
+                CamusRoundTripProfile.Record(
+                    op.Kind, op.InTransaction, op.EnqueuedAt, Volatile.Read(ref op.SendStartAt), answeredAt, resumedAt: 0);
+        }
+
         op.Promise.TrySetResult(result);
     }
 
@@ -1189,6 +1260,20 @@ internal sealed class GrpcBatcher : IAsyncDisposable
         public long TransportId;
         public GrpcBatcher? Owner;
         public CancellationTokenRegistration Registration;
+
+        /// <summary>Round-trip profile stamps, in <see cref="Stopwatch"/> ticks. <see cref="EnqueuedAt"/>
+        /// is 0 for an op that is not profiled, and then the other two are never read. It is set before
+        /// the op is published to the pump. The pump writes <see cref="SendStartAt"/> and the stream's
+        /// reader writes <see cref="AnsweredAt"/>; the caller reads both after the op completed.</summary>
+        public long EnqueuedAt;
+        public long SendStartAt;
+        public long AnsweredAt;
+
+        /// <summary>True for an op of a pipeline, whose caller awaits it outside the batcher.</summary>
+        public bool AwaitedElsewhere;
+
+        /// <summary>True for an op that carries a transaction handle or names the START of its pipeline.</summary>
+        public bool InTransaction => Transaction is not null || StartRef is not null;
 
         public void Dispose() => Registration.Dispose();
     }
