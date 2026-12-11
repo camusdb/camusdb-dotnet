@@ -277,6 +277,10 @@ public class TestProviderSurface
     [InlineData("CREATE OR REPLACE FUNCTION twice(n INT64) RETURNS INT64 LANGUAGE csharp AS $fn$ return n * 2; $fn$")]
     [InlineData("DROP FUNCTION IF EXISTS slugify")]
     [InlineData("ALTER FUNCTION slugify OWNER TO alice")]
+    [InlineData("CREATE PROCEDURE transfer(source STRING, target STRING, amount INT64) LANGUAGE csharp AS $$\n    await Sql.Set(\"n\", source).ExecuteAsync(\"DELETE FROM robots WHERE name = @n\");\n$$")]
+    [InlineData("CREATE OR REPLACE PROCEDURE `order`() LANGUAGE csharp AS $p$ return; $p$")]
+    [InlineData("DROP PROCEDURE IF EXISTS transfer")]
+    [InlineData("ALTER PROCEDURE transfer OWNER TO alice")]
     [InlineData("  create table robots (id OID PRIMARY KEY NOT NULL)")]  // leading whitespace + lowercase
     public async Task TestExecuteNonQueryRoutesDdlToExecuteSqlDdl(string sql)
     {

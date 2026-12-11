@@ -98,8 +98,9 @@ internal static class CamusSqlSyntax
 
     /// <summary>
     /// Whether <paramref name="name"/> is a plain identifier: a letter or <c>_</c>, then letters, digits
-    /// or <c>_</c>. The server reads a function name and the procedure name of <c>CALL</c> only in this
-    /// form, not delimited, so such a name is emitted as written and any other name has no spelling.
+    /// or <c>_</c>. The server reads a function name only in this form, not delimited, so such a name is
+    /// emitted as written and any other name has no spelling. A procedure name has this form too; since
+    /// server 0.20.1, <c>CALL</c> also reads it between backticks, for a name that is a keyword.
     /// </summary>
     internal static bool IsPlainIdentifier(string name)
     {

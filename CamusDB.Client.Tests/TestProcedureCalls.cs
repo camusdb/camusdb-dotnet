@@ -118,10 +118,31 @@ public class TestProcedureCalls
         Assert.Equal("CALL refresh_totals()", body.RootElement.GetProperty("sql").GetString());
     }
 
+    [Fact]
+    public async Task StoredProcedureSendsABacktickedKeywordNameAsWritten()
+    {
+        using HttpTest httpTest = new();
+        RespondWithCount(httpTest, 9419, 1);
+
+        using CamusConnection connection = Connection(9419);
+        await using CamusCommand command = connection.CreateCamusCommand(" `order` ");
+        command.CommandType = CommandType.StoredProcedure;
+        command.Parameters.Add("id", ColumnType.Integer64, 7L);
+
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+
+        using JsonDocument body = await RequestBodyAsync(httpTest);
+        Assert.Equal("CALL `order`(@id)", body.RootElement.GetProperty("sql").GetString());
+    }
+
     [Theory]
     [InlineData("transfer('a', 'b', 1)")]
     [InlineData("CALL transfer")]
-    [InlineData("`transfer`")]
+    [InlineData("`my proc`")]
+    [InlineData("`1st`")]
+    [InlineData("``")]
+    [InlineData("`order")]
+    [InlineData("``order``")]
     [InlineData("")]
     public async Task StoredProcedureRefusesTextThatIsNotAName(string text)
     {

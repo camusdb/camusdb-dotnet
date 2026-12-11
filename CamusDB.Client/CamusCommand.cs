@@ -128,9 +128,11 @@ public class CamusCommand : DbCommand, ICloneable
     /// reading it to decide what a command is would have to special-case that.
     ///
     /// <para><see cref="System.Data.CommandType.StoredProcedure"/> makes <see cref="CommandText"/> the name
-    /// of a procedure that a C# extension on the server defines. The command runs
-    /// <c>CALL name(@p1, @p2, ...)</c> with the parameters in collection order, because a procedure takes
-    /// its arguments by position. <see cref="System.Data.CommandType.TableDirect"/> is not supported.</para>
+    /// of a procedure on the server: a procedure of a C# extension, or an inline procedure that
+    /// <c>CREATE PROCEDURE</c> made. The command runs <c>CALL name(@p1, @p2, ...)</c> with the parameters
+    /// in collection order, because a procedure takes its arguments by position. A name that is a keyword
+    /// goes between backticks, as in <c>`order`</c>. <see cref="System.Data.CommandType.TableDirect"/> is
+    /// not supported.</para>
     /// </summary>
     public override CommandType CommandType { get; set; } = CommandType.Text;
 
@@ -201,17 +203,19 @@ public class CamusCommand : DbCommand, ICloneable
     internal string StatementText => GetRequestTarget();
 
     /// <summary>
-    /// Composes <c>CALL name(@p1, @p2, ...)</c> for <see cref="CommandType.StoredProcedure"/>. The
-    /// server reads the procedure name only as a plain identifier, so any other name is refused here
-    /// instead of reaching the server as a syntax error.
+    /// Composes <c>CALL name(@p1, @p2, ...)</c> for <see cref="CommandType.StoredProcedure"/>. A procedure
+    /// name is a plain identifier. The server reads it as written, or between backticks when it is a
+    /// keyword (<c>CALL `order`()</c>, server 0.20.1 and later), so the name goes out in the form the caller
+    /// gave. Any other text is refused here instead of reaching the server as a syntax error.
     /// </summary>
     private string BuildCallStatement()
     {
         string name = CommandText.Trim();
-        if (!CamusSqlSyntax.IsPlainIdentifier(name))
+        if (!CamusSqlSyntax.IsPlainIdentifier(name) && !IsDelimitedPlainIdentifier(name))
             throw new InvalidOperationException(
                 $"'{name}' is not a procedure name. With CommandType.StoredProcedure, CommandText must be the name " +
-                "of the procedure only: a letter or '_', then letters, digits or '_'.");
+                "of the procedure only: a letter or '_', then letters, digits or '_'. Put a name that is a keyword " +
+                "between backticks, as in `order`.");
 
         CamusParameterCollection parameters = Parameters;
         if (parameters.Count == 0)
@@ -231,6 +235,11 @@ public class CamusCommand : DbCommand, ICloneable
         }
         return sql.Append(')').ToString();
     }
+
+    /// <summary>Whether <paramref name="name"/> is a plain identifier between backticks, such as
+    /// <c>`order`</c>: the form of a procedure name that is a keyword.</summary>
+    private static bool IsDelimitedPlainIdentifier(string name)
+        => name.Length > 2 && name[0] == '`' && name[^1] == '`' && CamusSqlSyntax.IsPlainIdentifier(name[1..^1]);
 
     /// <summary>
     /// The endpoint for an operation that carries no routing metadata: the transaction's pin when the
@@ -335,11 +344,17 @@ public class CamusCommand : DbCommand, ICloneable
         "CREATE OR REPLACE FUNCTION",
         "DROP FUNCTION",
         "ALTER FUNCTION",
+        // Inline procedures, whose C# body is dollar-quoted text, as for a function. ALTER PROCEDURE is
+        // the OWNER TO form. CALL is not here: it runs a procedure and is a write (see DmlPrefixes).
+        "CREATE PROCEDURE",
+        "CREATE OR REPLACE PROCEDURE",
+        "DROP PROCEDURE",
+        "ALTER PROCEDURE",
     ];
 
     /// <summary>
     /// The statements that run on the non-query endpoint even when they are read through a reader.
-    /// <c>CALL</c> runs a procedure that a C# extension defines: the server runs it only on the non-query
+    /// <c>CALL</c> runs a procedure of a C# extension or an inline procedure: the server runs it only on the non-query
     /// path and answers it with an affected-row count and no result set, as it does a DML statement
     /// without RETURNING.
     ///
