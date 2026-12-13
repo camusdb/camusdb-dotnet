@@ -18,8 +18,11 @@ namespace CamusDB.Analyzers;
 ///
 /// <para>A side effect is reported when a database operation can still fail after it: a database operation
 /// comes later in the delegate, a loop around the call holds one, or the API commits after the delegate
-/// (<c>ExecuteInTransaction</c>). A call after the last database operation runs only on the attempt that
-/// succeeded, so it is not reported.</para>
+/// (<c>ExecuteInTransaction</c>, or an API in <see cref="RetryApis.CommitAfterDelegateOptionKey"/>). A call
+/// after the last database operation runs only on the attempt that succeeded, so it is not reported.</para>
+///
+/// <para>A project adds its own retry APIs with <see cref="RetryApis.OptionKey"/>, and its own side effects
+/// with <see cref="SideEffectApis.OptionKey"/>.</para>
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class RetriedDelegateSideEffectAnalyzer : DiagnosticAnalyzer
@@ -41,24 +44,34 @@ public sealed class RetriedDelegateSideEffectAnalyzer : DiagnosticAnalyzer
             Compilation compilation = start.Compilation;
             SideEffectApis defaults = SideEffectApis.CreateDefaults(compilation);
             ConcurrentDictionary<string, SideEffectApis> configured = new(StringComparer.Ordinal);
+            RetryApis.Reader retryApis = new(compilation);
 
             start.RegisterOperationAction(operationContext =>
             {
                 IInvocationOperation invocation = (IInvocationOperation)operationContext.Operation;
+                if (!RetryDelegates.PassesAnonymousFunction(invocation))
+                    return;
 
-                if (!RetryDelegates.TryGetRetriedDelegate(invocation, known, out IAnonymousFunctionOperation? function, out bool commitsAfterDelegate)
-                    || function is null)
+                SyntaxTree tree = invocation.Syntax.SyntaxTree;
+                List<IAnonymousFunctionOperation> functions = RetryDelegates.GetRetriedDelegates(
+                    invocation,
+                    known,
+                    retryApis.For(operationContext.Options, tree),
+                    out bool commitsAfterDelegate);
+
+                if (functions.Count == 0)
                     return;
 
                 SideEffectApis apis = defaults;
-                if (operationContext.Options.AnalyzerConfigOptionsProvider.GetOptions(invocation.Syntax.SyntaxTree)
+                if (operationContext.Options.AnalyzerConfigOptionsProvider.GetOptions(tree)
                         .TryGetValue(SideEffectApis.OptionKey, out string? value)
                     && !string.IsNullOrWhiteSpace(value))
                 {
                     apis = configured.GetOrAdd(value, v => defaults.WithConfigured(compilation, v));
                 }
 
-                Analyze(operationContext, function, commitsAfterDelegate, apis, known);
+                foreach (IAnonymousFunctionOperation function in functions)
+                    Analyze(operationContext, function, commitsAfterDelegate, apis, known);
             }, OperationKind.Invocation);
         });
     }

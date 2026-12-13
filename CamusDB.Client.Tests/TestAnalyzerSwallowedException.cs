@@ -14,8 +14,8 @@ namespace CamusDB.Client.Tests;
 /// <summary>CAMUS014: catch clauses that hide a database failure in a transaction. Needs no server.</summary>
 public class TestAnalyzerSwallowedException
 {
-    private static Task<ImmutableArray<Diagnostic>> Verify(string markup)
-        => AnalyzerVerifier.VerifyAsync(new SwallowedTransactionExceptionAnalyzer(), markup);
+    private static Task<ImmutableArray<Diagnostic>> Verify(string markup, IReadOnlyDictionary<string, string>? options = null)
+        => AnalyzerVerifier.VerifyAsync(new SwallowedTransactionExceptionAnalyzer(), markup, options);
 
     // A retried delegate whose try block runs a statement and commits; HANDLER is the catch clause.
     private const string Retried = """
@@ -179,4 +179,77 @@ public class TestAnalyzerSwallowedException
             }
         }
         """);
+
+    // A unit-of-work wrapper of the project: the delegate parameter is `work`, not `operation`. RECEIVER is
+    // the type of `transactions`, HANDLER the catch clause around SaveChangesAsync.
+    private const string UnitOfWork = """
+        class Order { public int Id { get; set; } }
+        class Shop : DbContext { public DbSet<Order> Orders { get; set; } }
+
+        namespace Contoso
+        {
+            sealed class Tx
+            {
+                public Shop Db { get; set; }
+            }
+
+            interface ITransactions
+            {
+                Task ExecuteAsync(Func<Tx, Task> work, CancellationToken cancellationToken = default);
+            }
+
+            sealed class TransactionsManager : ITransactions
+            {
+                public Task ExecuteAsync(Func<Tx, Task> work, CancellationToken cancellationToken = default) => work(new Tx());
+            }
+        }
+
+        class C
+        {
+            async Task Run(RECEIVER transactions)
+            {
+                await transactions.ExecuteAsync(async tx =>
+                {
+                    tx.Db.Orders.Add(new Order());
+                    try
+                    {
+                        await tx.Db.SaveChangesAsync();
+                    }
+                    HANDLER
+                });
+            }
+        }
+        """;
+
+    private static string UnitOfWorkCall(string receiver, string handler)
+        => UnitOfWork.Replace("RECEIVER", receiver).Replace("HANDLER", handler);
+
+    [Fact]
+    public Task IgnoresCatchInUnconfiguredWrapper()
+        => Verify(UnitOfWorkCall("Contoso.ITransactions", "catch (DbUpdateException) { }"));
+
+    [Fact]
+    public async Task ReportsCatchInConfiguredRetryApi()
+    {
+        ImmutableArray<Diagnostic> diagnostics = await Verify(
+            UnitOfWorkCall("Contoso.ITransactions", "[|catch (DbUpdateException)|] { }"),
+            new Dictionary<string, string> { ["camusdb.retry_apis"] = "M:Contoso.ITransactions.ExecuteAsync" });
+
+        Assert.Contains("the delegate does not run again", diagnostics.Single().GetMessage());
+    }
+
+    [Fact]
+    public Task ReportsCatchInCommitAfterDelegateApiThroughImplementation() => Verify(
+        UnitOfWorkCall("Contoso.TransactionsManager", "[|catch (DbUpdateException)|] { }"),
+        new Dictionary<string, string> { ["camusdb.retry_apis_commit_after_delegate"] = "M:Contoso.ITransactions.ExecuteAsync" });
+
+    [Fact]
+    public Task IgnoresCatchInConfiguredRetryApiThatRethrows() => Verify(
+        UnitOfWorkCall("Contoso.ITransactions", "catch (DbUpdateException) { throw; }"),
+        new Dictionary<string, string> { ["camusdb.retry_apis"] = "M:Contoso.ITransactions.ExecuteAsync" });
+
+    [Fact]
+    public Task IgnoresConfiguredNameThatDoesNotResolve() => Verify(
+        UnitOfWorkCall("Contoso.ITransactions", "catch (DbUpdateException) { }"),
+        new Dictionary<string, string> { ["camusdb.retry_apis"] = "M:Contoso.Missing.ExecuteAsync" });
 }

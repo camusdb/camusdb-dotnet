@@ -13,9 +13,7 @@ namespace CamusDB.Analyzers;
 /// <summary>
 /// The calls that CAMUS004 treats as side effects outside the database. The default list holds HTTP
 /// requests that change data, email, message queues and background jobs. A project adds its own APIs in
-/// <c>.editorconfig</c> with <see cref="OptionKey"/>: a comma-separated list of type names (every method of
-/// the type) or <c>Type.Method</c> names. A <c>T:</c> or <c>M:</c> prefix, as in documentation IDs, is also
-/// accepted.
+/// <c>.editorconfig</c> with <see cref="OptionKey"/>, in the syntax of <see cref="ApiList"/>.
 /// </summary>
 internal sealed class SideEffectApis
 {
@@ -50,79 +48,15 @@ internal sealed class SideEffectApis
         ("Hangfire.BackgroundJob", ["Enqueue", "Schedule"]),
     ];
 
-    private readonly List<(INamedTypeSymbol Type, HashSet<string>? Methods)> entries;
+    private readonly ApiList apis;
 
-    private SideEffectApis(List<(INamedTypeSymbol Type, HashSet<string>? Methods)> entries) => this.entries = entries;
+    private SideEffectApis(ApiList apis) => this.apis = apis;
 
-    public static SideEffectApis CreateDefaults(Compilation compilation)
-    {
-        List<(INamedTypeSymbol, HashSet<string>?)> entries = [];
-
-        foreach ((string typeName, string[]? methods) in Defaults)
-        {
-            if (compilation.GetTypeByMetadataName(typeName) is { } type)
-                entries.Add((type, methods is null ? null : new HashSet<string>(methods, StringComparer.Ordinal)));
-        }
-
-        return new SideEffectApis(entries);
-    }
+    public static SideEffectApis CreateDefaults(Compilation compilation) => new(ApiList.FromDefaults(compilation, Defaults));
 
     /// <summary>The defaults plus the APIs that <paramref name="configured"/> (the option value) names.</summary>
     public SideEffectApis WithConfigured(Compilation compilation, string configured)
-    {
-        List<(INamedTypeSymbol, HashSet<string>?)> combined = [.. entries];
+        => new(apis.Concat(ApiList.Parse(compilation, configured)));
 
-        foreach (string raw in configured.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries))
-        {
-            string entry = raw.Trim();
-            bool typeOnly = false;
-            bool methodOnly = false;
-
-            if (entry.StartsWithOrdinal("T:"))
-            {
-                entry = entry.Substring(2);
-                typeOnly = true;
-            }
-            else if (entry.StartsWithOrdinal("M:"))
-            {
-                entry = entry.Substring(2);
-                methodOnly = true;
-            }
-
-            if (entry.Length == 0)
-                continue;
-
-            if (!methodOnly && compilation.GetTypeByMetadataName(entry) is { } type)
-            {
-                combined.Add((type, null));
-                continue;
-            }
-
-            int dot = entry.LastIndexOf('.');
-            if (typeOnly || dot <= 0 || dot == entry.Length - 1)
-                continue;
-
-            if (compilation.GetTypeByMetadataName(entry.Substring(0, dot)) is { } owner)
-                combined.Add((owner, new HashSet<string>(StringComparer.Ordinal) { entry.Substring(dot + 1) }));
-        }
-
-        return new SideEffectApis(combined);
-    }
-
-    public bool IsSideEffect(IInvocationOperation invocation)
-    {
-        IMethodSymbol method = invocation.Declared();
-        ITypeSymbol? extendedType = method.IsExtensionMethod && method.Parameters.Length > 0 ? method.Parameters[0].Type : null;
-
-        foreach ((INamedTypeSymbol type, HashSet<string>? methods) in entries)
-        {
-            if (methods is not null && !methods.Contains(method.Name))
-                continue;
-
-            if (method.ContainingType.IsOrInherits(type) || extendedType.IsOrInherits(type))
-                return true;
-        }
-
-        return false;
-    }
+    public bool IsSideEffect(IInvocationOperation invocation) => apis.Contains(invocation.Declared());
 }

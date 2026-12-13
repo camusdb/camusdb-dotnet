@@ -7,6 +7,7 @@
 
 using System.Runtime.CompilerServices;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace CamusDB.Analyzers;
 
@@ -16,8 +17,15 @@ namespace CamusDB.Analyzers;
 /// </summary>
 internal sealed class KnownSymbols
 {
+    /// <summary>
+    /// The <c>.editorconfig</c> key that states whether CamusDB is the only provider of the project:
+    /// <c>true</c> or <c>false</c>. When it is set, it replaces the detection by referenced types.
+    /// </summary>
+    public const string OnlyProviderOptionKey = "camusdb.only_provider";
+
     // The connection types of other ADO.NET providers. When a compilation references none of them, a
-    // DbConnection, an IDbConnection or an EF Core DatabaseFacade can only be a CamusDB connection.
+    // DbConnection, an IDbConnection or an EF Core DatabaseFacade can only be a CamusDB connection. A type
+    // that a package brings only as a transitive dependency counts too: the reference, not the use, decides.
     private static readonly string[] OtherProviderConnections =
     [
         "Npgsql.NpgsqlConnection",
@@ -89,7 +97,7 @@ internal sealed class KnownSymbols
             }
         }
 
-        CamusIsOnlyProvider = CamusConnection is not null && !otherProvider;
+        detectedOnlyProvider = CamusConnection is not null && !otherProvider;
     }
 
     // The six analyzers of a build share one table for each compilation.
@@ -100,10 +108,26 @@ internal sealed class KnownSymbols
     /// <summary>The compilation references CamusDB.Client. Every rule needs it.</summary>
     public bool HasCamus => CamusConnection is not null;
 
+    // The compilation references CamusDB.Client and no other ADO.NET provider that the analyzers know.
+    private readonly bool detectedOnlyProvider;
+
     /// <summary>
-    /// The compilation references CamusDB.Client and no other ADO.NET provider that the analyzers know.
+    /// CamusDB is the only provider of the code that <paramref name="options"/> applies to: a <c>DbConnection</c>,
+    /// an <c>IDbConnection</c> or an EF Core <c>DbContext</c> can only be a CamusDB one. The value of
+    /// <see cref="OnlyProviderOptionKey"/> decides when it is <c>true</c> or <c>false</c>. Otherwise the
+    /// compilation decides: it references CamusDB.Client and no other ADO.NET provider that the analyzers know.
     /// </summary>
-    public bool CamusIsOnlyProvider { get; }
+    public bool CamusIsOnlyProvider(AnalyzerConfigOptions options)
+    {
+        if (options.TryGetValue(OnlyProviderOptionKey, out string? value) && bool.TryParse(value.Trim(), out bool configured))
+            return configured;
+
+        return detectedOnlyProvider;
+    }
+
+    /// <summary><see cref="CamusIsOnlyProvider(AnalyzerConfigOptions)"/> for the file <paramref name="tree"/>.</summary>
+    public bool CamusIsOnlyProvider(AnalyzerOptions options, SyntaxTree tree)
+        => CamusIsOnlyProvider(options.AnalyzerConfigOptionsProvider.GetOptions(tree));
 
     public INamedTypeSymbol? CamusConnection { get; }
     public INamedTypeSymbol? CamusTransaction { get; }

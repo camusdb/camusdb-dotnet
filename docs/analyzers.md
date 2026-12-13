@@ -34,11 +34,78 @@ dotnet_analyzer_diagnostic.category-CamusDB.severity = none
 
 To suppress one diagnostic, use `#pragma warning disable CAMUS014` or `[SuppressMessage("CamusDB", "CAMUS014")]`.
 
+### Keys of the analyzers
+
+Some rules read keys from `.editorconfig`. Put the keys in a `[*.cs]` section, or in a `.globalconfig` file. A key in a section applies only to the files of that section. Thus a folder can have a different value.
+
+| Key | Rules | Value |
+| --- | --- | --- |
+| `camusdb.side_effect_apis` | CAMUS004 | A list of the APIs of your project that are side effects. See [CAMUS004](#camus004). |
+| `camusdb.retry_apis` | CAMUS004, CAMUS014 | A list of the retry APIs of your project. See [Retry APIs of your project](#retry-apis-of-your-project). |
+| `camusdb.retry_apis_commit_after_delegate` | CAMUS004, CAMUS014 | A list of the retry APIs of your project that commit after the delegate returns. |
+| `camusdb.only_provider` | CAMUS005, CAMUS015 | `true` or `false`. See [The only provider](#the-only-provider). |
+
+### List syntax
+
+A list key takes a comma-separated list of entries:
+
+- A type name. The entry includes all the methods of the type.
+- A `Type.Method` name. The entry includes all the overloads of the method.
+
+Use the metadata name of a generic type, for example ``Contoso.IBus`1``. A `T:` or `M:` prefix, as in documentation IDs, makes an entry a type or a method only. An entry also matches a call on a type that derives from its type or implements it. Thus an entry for an interface also matches a call on a class that implements the interface. The analyzers ignore an entry that the compilation cannot find.
+
+### Retry APIs of your project
+
+CAMUS004 and CAMUS014 know two retry APIs: `SerializableRetryHelper.ExecuteAutocommitAsync` and the EF Core execution strategy. Your project can wrap the retry in its own API, for example a unit-of-work method. Then the rules analyze only the lambda in the wrapper. They do not analyze the delegates that your code gives to the wrapper.
+
+Add the wrapper with `camusdb.retry_apis`:
+
+```ini
+[*.cs]
+camusdb.retry_apis = M:Contoso.Data.IUnitOfWork.ExecuteAsync
+```
+
+Many wrappers commit after the delegate returns, as `ExecuteInTransaction` does. For such a wrapper, use `camusdb.retry_apis_commit_after_delegate`. An API in this key is a retry API. You do not have to add it to `camusdb.retry_apis` too.
+
+```ini
+[*.cs]
+camusdb.retry_apis_commit_after_delegate = M:Contoso.Data.IUnitOfWork.ExecuteAsync
+```
+
+The rules use these conditions for an API in the two keys:
+
+- Each argument of a delegate type is a retried delegate. The name of the parameter is not important.
+- The rules analyze a lambda or an anonymous method in the call. They do not analyze a method group.
+- With `camusdb.retry_apis_commit_after_delegate`, CAMUS004 reports each side effect in the delegate. The commit can fail after the delegate returns, also when no database operation comes after the side effect.
+
+Do not add an API that also takes a delegate that does not run again, for example a callback after the commit. The rules analyze that delegate as a retried delegate too.
+
+The rules still analyze one method at a time. A delegate can give its transaction to another method. The rules do not analyze that method.
+
+### The only provider
+
+A connection typed as `DbConnection` or `IDbConnection` can belong to any ADO.NET provider. An EF Core `DbContext` can also use any provider. CAMUS005 and CAMUS015 check these calls only when CamusDB is the only provider of the project.
+
+By default, the analyzers decide this from the references of the project. CamusDB is the only provider when the project references no other provider that the analyzers know. Examples of other providers are Npgsql, SqlClient, SQLite, MySqlConnector and ClickHouse.Client. A reference is sufficient, also when your code does not use the provider. A package can bring a provider as a transitive dependency. For example, a package that depends on `Microsoft.Data.Sqlite` turns the checks off.
+
+Set `camusdb.only_provider` to replace the detection:
+
+```ini
+[*.cs]
+camusdb.only_provider = true
+```
+
+The value `true` turns the checks on. The value `false` turns them off. The analyzers ignore a different value, and then the detection decides.
+
+Set `true` only when all the `DbConnection`, `IDbConnection` and `DbContext` calls in the files of the section go to CamusDB. If these files also use another provider through `DbConnection`, the rules check those calls as CamusDB calls. That can give a wrong diagnostic. In that case, set `false` for the files that use the other provider.
+
 ## CAMUS004
 
 **Side effect in a retried transaction delegate**
 
 `SerializableRetryHelper.ExecuteAutocommitAsync` and the EF Core execution strategy run the full delegate again after a transaction conflict. The EF Core methods are `Execute`, `ExecuteAsync`, `ExecuteInTransaction` and `ExecuteInTransactionAsync`. A call that changes something outside the database runs one time for each attempt. The rollback of the transaction does not undo it.
+
+If your project has its own retry API, add it with `camusdb.retry_apis` or `camusdb.retry_apis_commit_after_delegate`. See [Retry APIs of your project](#retry-apis-of-your-project).
 
 ```csharp
 await SerializableRetryHelper.ExecuteAutocommitAsync(async ct =>
@@ -55,6 +122,7 @@ The rule reports a side effect when a database operation can fail after it:
 - A database operation comes later in the delegate.
 - A loop around the call contains a database operation.
 - The method is `ExecuteInTransaction` or `ExecuteInTransactionAsync`, which commit after the delegate returns.
+- The method is in `camusdb.retry_apis_commit_after_delegate`.
 
 A call after the last database operation runs only in the attempt that succeeded. The rule does not report it.
 
@@ -67,7 +135,7 @@ The rule knows these side effects:
 - Messages: Azure Service Bus, Event Hubs, Event Grid and Storage Queues, Amazon SQS and SNS, Google Pub/Sub, Kafka, RabbitMQ and Redis publish.
 - Background jobs: Hangfire.
 
-Add the APIs of your project with the `camusdb.side_effect_apis` key. The value is a comma-separated list. An entry is a type, which includes all its methods, or a `Type.Method` name. Use the metadata name of a generic type, for example ``Contoso.IBus`1``. A `T:` or `M:` prefix, as in documentation IDs, makes an entry a type or a method only.
+Add the APIs of your project with the `camusdb.side_effect_apis` key. The value is a list. See [List syntax](#list-syntax).
 
 ```ini
 [*.cs]
@@ -89,7 +157,7 @@ await db.Database.BeginTransactionAsync(IsolationLevel.ReadUncommitted); // CAMU
 
 **Fix:** Use `Serializable` (the server default) or `ReadCommitted`. See [Isolation level, mode, and optimistic locking](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/transactions.md#isolation-level-mode-and-optimistic-locking).
 
-The rule checks an isolation level that is a constant. It always checks a call on a `CamusConnection`. It checks a call on `DbConnection`, `IDbConnection` or EF Core (`Database.BeginTransaction`, `ExecuteInTransaction`) only when the project references no other ADO.NET provider. Examples of other providers are Npgsql, SqlClient, SQLite and MySqlConnector.
+The rule checks an isolation level that is a constant. It always checks a call on a `CamusConnection`. It checks a call on `DbConnection`, `IDbConnection` or EF Core (`Database.BeginTransaction`, `ExecuteInTransaction`) only when CamusDB is the only provider of the project. By default, this means that the project references no other ADO.NET provider, also through a transitive dependency. The `camusdb.only_provider` key replaces this detection. See [The only provider](#the-only-provider).
 
 ## CAMUS014
 
@@ -97,7 +165,7 @@ The rule checks an isolation level that is a constant. It always checks a call o
 
 A catch clause that does not rethrow hides a failed database operation. The rule reports it in two places.
 
-In a retried delegate, the retry helper does not see the conflict, so no retry occurs:
+In a retried delegate, the retry helper does not see the conflict, so no retry occurs. The retry APIs are the same as in CAMUS004. They include the retry APIs of your project in `camusdb.retry_apis` and `camusdb.retry_apis_commit_after_delegate`.
 
 ```csharp
 await SerializableRetryHelper.ExecuteAutocommitAsync(async ct =>
@@ -157,7 +225,7 @@ using (TransactionScope scope = new())   // CAMUS015
 
 **Fix:** Use a CamusDB transaction: `connection.BeginTransactionAsync()`, or `db.Database.BeginTransactionAsync()` in EF Core. See [Transactions](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/transactions.md).
 
-The scope is the body of a `using` statement, or the statements after a `using` declaration in the same block. The rule does not report `TransactionScopeOption.Suppress`. A database operation counts when it is a call on a CamusDB.Client type. When CamusDB is the only ADO.NET provider of the project, EF Core, Dapper and ADO.NET calls also count.
+The scope is the body of a `using` statement, or the statements after a `using` declaration in the same block. The rule does not report `TransactionScopeOption.Suppress`. A database operation counts when it is a call on a CamusDB.Client type. When CamusDB is the only provider of the project, EF Core, Dapper and ADO.NET calls also count. A provider that comes only through a transitive dependency still turns this off. The `camusdb.only_provider` key replaces the detection. See [The only provider](#the-only-provider).
 
 ## CAMUS016
 

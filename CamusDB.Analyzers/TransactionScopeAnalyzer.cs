@@ -19,8 +19,9 @@ namespace CamusDB.Analyzers;
 ///
 /// <para>The scope is the body of a <c>using</c> statement, or the statements after a local declaration in
 /// the same block. A scope with <c>TransactionScopeOption.Suppress</c> is not reported. An operation counts
-/// when its type or receiver is a CamusDB.Client type, or when CamusDB is the only provider of the
-/// compilation (then EF Core, Dapper and plain ADO.NET calls count too).</para>
+/// when its type or receiver is a CamusDB.Client type, or when CamusDB is the only provider
+/// (<see cref="KnownSymbols.CamusIsOnlyProvider(Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions)"/>):
+/// then EF Core, Dapper and plain ADO.NET calls count too.</para>
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class TransactionScopeAnalyzer : DiagnosticAnalyzer
@@ -53,6 +54,8 @@ public sealed class TransactionScopeAnalyzer : DiagnosticAnalyzer
         if (model is null)
             return;
 
+        bool camusIsOnlyProvider = known.CamusIsOnlyProvider(context.Options, creation.Syntax.SyntaxTree);
+
         foreach (StatementSyntax statement in creation.Syntax.ScopedStatements())
         {
             IOperation? operation = model.GetOperation(statement, context.CancellationToken);
@@ -61,7 +64,7 @@ public sealed class TransactionScopeAnalyzer : DiagnosticAnalyzer
 
             bool hasCamusOperation = operation.DescendantsAndSelf()
                 .OfType<IInvocationOperation>()
-                .Any(invocation => DatabaseApi.IsCamusDatabaseOperation(invocation, known));
+                .Any(invocation => DatabaseApi.IsCamusDatabaseOperation(invocation, known, camusIsOnlyProvider));
 
             if (hasCamusOperation)
             {

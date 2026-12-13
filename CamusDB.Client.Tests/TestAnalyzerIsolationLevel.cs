@@ -17,6 +17,17 @@ public class TestAnalyzerIsolationLevel
     private static Task<ImmutableArray<Diagnostic>> Verify(string markup, params string[] additionalSources)
         => AnalyzerVerifier.VerifyAsync(new UnsupportedIsolationLevelAnalyzer(), markup, null, additionalSources);
 
+    private static Task<ImmutableArray<Diagnostic>> VerifyOnlyProvider(string onlyProvider, string markup, params string[] additionalSources)
+        => AnalyzerVerifier.VerifyAsync(
+            new UnsupportedIsolationLevelAnalyzer(),
+            markup,
+            new Dictionary<string, string> { ["camusdb.only_provider"] = onlyProvider },
+            additionalSources);
+
+    private static string Marked(string source) => source.Replace("MARK1", "[|").Replace("MARK2", "|]");
+
+    private static string Unmarked(string source) => source.Replace("MARK1", "").Replace("MARK2", "");
+
     [Fact]
     public async Task ReportsRepeatableReadOnCamusConnection()
     {
@@ -121,4 +132,46 @@ public class TestAnalyzerIsolationLevel
     [Fact]
     public Task IgnoresEntityFrameworkWithAnotherProvider()
         => Verify(EntityFramework.Replace("MARK1", "").Replace("MARK2", ""), AnalyzerVerifier.OtherProvider);
+
+    // camusdb.only_provider. SQLite is referenced but not used, as when a package brings it transitively.
+
+    [Fact]
+    public Task IgnoresAbstractReceiverWithUnusedSqliteReference()
+        => Verify(Unmarked(AbstractReceivers), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWithUnusedSqliteReference()
+        => Verify(Unmarked(EntityFramework), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task ReportsAbstractReceiverWhenOnlyProviderIsTrue()
+        => VerifyOnlyProvider("true", Marked(AbstractReceivers), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task ReportsEntityFrameworkWhenOnlyProviderIsTrue()
+        => VerifyOnlyProvider("True", Marked(EntityFramework), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task IgnoresAbstractReceiverWhenOnlyProviderIsFalse()
+        => VerifyOnlyProvider("false", Unmarked(AbstractReceivers));
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWhenOnlyProviderIsFalse()
+        => VerifyOnlyProvider("false", Unmarked(EntityFramework));
+
+    [Fact]
+    public Task ReportsCamusConnectionWhenOnlyProviderIsFalse() => VerifyOnlyProvider("false", """
+        class C
+        {
+            void Run(CamusConnection connection) => connection.BeginTransaction([|IsolationLevel.RepeatableRead|]);
+        }
+        """);
+
+    [Fact]
+    public Task IgnoresOnlyProviderValueThatIsNotBoolean()
+        => VerifyOnlyProvider("yes", Unmarked(EntityFramework), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWithClickHouseReference()
+        => Verify(Unmarked(EntityFramework), AnalyzerVerifier.ClickHouse);
 }

@@ -56,6 +56,25 @@ internal static class AnalyzerVerifier
         }
         """;
 
+    /// <summary>
+    /// The SQLite connection type, as a package such as Kommander brings it as a transitive dependency: the
+    /// project references it but does not use it.
+    /// </summary>
+    public const string Sqlite = """
+        namespace Microsoft.Data.Sqlite
+        {
+            public abstract class SqliteConnection : System.Data.Common.DbConnection { }
+        }
+        """;
+
+    /// <summary>The ADO.NET connection type of ClickHouse.Client.</summary>
+    public const string ClickHouse = """
+        namespace ClickHouse.Client.ADO
+        {
+            public abstract class ClickHouseConnection : System.Data.Common.DbConnection { }
+        }
+        """;
+
     public static async Task<ImmutableArray<Diagnostic>> VerifyAsync(
         DiagnosticAnalyzer analyzer,
         string markup,

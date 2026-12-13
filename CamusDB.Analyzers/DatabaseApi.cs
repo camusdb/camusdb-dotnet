@@ -109,14 +109,14 @@ internal static class DatabaseApi
 
     /// <summary>
     /// A database operation that certainly goes to CamusDB: its type or its receiver is a CamusDB.Client
-    /// type, or the compilation has no other provider.
+    /// type, or <paramref name="camusIsOnlyProvider"/> is <see langword="true"/>.
     /// </summary>
-    public static bool IsCamusDatabaseOperation(IInvocationOperation invocation, KnownSymbols known)
+    public static bool IsCamusDatabaseOperation(IInvocationOperation invocation, KnownSymbols known, bool camusIsOnlyProvider)
     {
         if (!IsDatabaseOperation(invocation, known))
             return false;
 
-        if (known.CamusIsOnlyProvider)
+        if (camusIsOnlyProvider)
             return true;
 
         return IsCamusType(invocation.Declared().ContainingType) || IsCamusType(invocation.ReceiverType());

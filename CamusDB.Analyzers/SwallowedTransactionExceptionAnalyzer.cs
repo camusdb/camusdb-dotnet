@@ -18,7 +18,8 @@ namespace CamusDB.Analyzers;
 /// CAMUS014: a catch clause that can catch a CamusDB failure from a database operation in its try block,
 /// has no filter, and does not rethrow. It is reported in two places:
 /// <list type="bullet">
-/// <item>In a retried delegate: the retry API never sees the conflict, so no retry occurs.</item>
+/// <item>In a retried delegate: the retry API never sees the conflict, so no retry occurs. The retry APIs
+/// include the ones that the project adds with <see cref="RetryApis.OptionKey"/>.</item>
 /// <item>Before a commit later in the same body: the handler flows on to the commit. A handler that rolls
 /// back, that records the failure in a variable, or that only returns or throws, is not reported.</item>
 /// </list>
@@ -43,11 +44,13 @@ public sealed class SwallowedTransactionExceptionAnalyzer : DiagnosticAnalyzer
             if (!known.HasCamus || known.CamusException is null)
                 return;
 
-            start.RegisterOperationAction(operationContext => Analyze(operationContext, known), OperationKind.Try);
+            RetryApis.Reader retryApis = new(start.Compilation);
+
+            start.RegisterOperationAction(operationContext => Analyze(operationContext, known, retryApis), OperationKind.Try);
         });
     }
 
-    private static void Analyze(OperationAnalysisContext context, KnownSymbols known)
+    private static void Analyze(OperationAnalysisContext context, KnownSymbols known, RetryApis.Reader retryApis)
     {
         ITryOperation tryOperation = (ITryOperation)context.Operation;
         if (tryOperation.Catches.IsEmpty)
@@ -60,7 +63,8 @@ public sealed class SwallowedTransactionExceptionAnalyzer : DiagnosticAnalyzer
         if (!tryHasDatabaseOperation)
             return;
 
-        bool inRetriedDelegate = RetryDelegates.FindEnclosing(tryOperation, known) is not null;
+        RetryApis configured = retryApis.For(context.Options, tryOperation.Syntax.SyntaxTree);
+        bool inRetriedDelegate = RetryDelegates.FindEnclosing(tryOperation, known, configured) is not null;
         bool? commitFollows = null;
 
         foreach (ICatchClauseOperation catchClause in tryOperation.Catches)

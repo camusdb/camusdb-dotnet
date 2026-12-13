@@ -15,6 +15,17 @@ public class TestAnalyzerTransactionScope
     private static Task Verify(string markup, params string[] additionalSources)
         => AnalyzerVerifier.VerifyAsync(new TransactionScopeAnalyzer(), markup, null, additionalSources);
 
+    private static Task VerifyOnlyProvider(string onlyProvider, string markup, params string[] additionalSources)
+        => AnalyzerVerifier.VerifyAsync(
+            new TransactionScopeAnalyzer(),
+            markup,
+            new Dictionary<string, string> { ["camusdb.only_provider"] = onlyProvider },
+            additionalSources);
+
+    private static string Marked(string source) => source.Replace("MARK1", "[|").Replace("MARK2", "|]");
+
+    private static string Unmarked(string source) => source.Replace("MARK1", "").Replace("MARK2", "");
+
     [Fact]
     public Task ReportsUsingStatementScope() => Verify("""
         class C
@@ -137,4 +148,58 @@ public class TestAnalyzerTransactionScope
             }
         }
         """);
+
+    // camusdb.only_provider. SQLite is referenced but not used, as when a package brings it transitively.
+
+    private const string Dapper = """
+        using Dapper;
+
+        class C
+        {
+            void Run(IDbConnection connection)
+            {
+                using var scope = MARK1new System.Transactions.TransactionScope()MARK2;
+                connection.Execute("INSERT INTO robots (name) VALUES ('T-800')");
+                scope.Complete();
+            }
+        }
+        """;
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWithUnusedSqliteReference()
+        => Verify(Unmarked(EntityFramework), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task ReportsEntityFrameworkWhenOnlyProviderIsTrue()
+        => VerifyOnlyProvider("true", Marked(EntityFramework), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task ReportsDapperWhenOnlyProviderIsTrue()
+        => VerifyOnlyProvider("true", Marked(Dapper), AnalyzerVerifier.Sqlite);
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWhenOnlyProviderIsFalse()
+        => VerifyOnlyProvider("false", Unmarked(EntityFramework));
+
+    [Fact]
+    public Task IgnoresDapperWhenOnlyProviderIsFalse()
+        => VerifyOnlyProvider("false", Unmarked(Dapper));
+
+    [Fact]
+    public Task ReportsCamusCommandWhenOnlyProviderIsFalse() => VerifyOnlyProvider("false", """
+        class C
+        {
+            void Run(CamusConnection connection)
+            {
+                using var scope = [|new System.Transactions.TransactionScope()|];
+                using CamusCommand command = connection.CreateCamusCommand("INSERT INTO robots (name) VALUES ('T-800')");
+                command.ExecuteNonQuery();
+                scope.Complete();
+            }
+        }
+        """);
+
+    [Fact]
+    public Task IgnoresEntityFrameworkWithClickHouseReference()
+        => Verify(Unmarked(EntityFramework), AnalyzerVerifier.ClickHouse);
 }

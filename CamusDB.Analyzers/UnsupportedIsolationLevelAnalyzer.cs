@@ -18,8 +18,9 @@ namespace CamusDB.Analyzers;
 ///
 /// <para>The call is checked when its receiver is a <c>CamusConnection</c>. A receiver typed as
 /// <c>DbConnection</c> or <c>IDbConnection</c>, and the EF Core methods (<c>Database.BeginTransaction</c>,
-/// <c>ExecuteInTransaction</c>), are checked only when CamusDB is the only provider that the compilation
-/// references: with another provider the connection can be of that provider.</para>
+/// <c>ExecuteInTransaction</c>), are checked only when CamusDB is the only provider
+/// (<see cref="KnownSymbols.CamusIsOnlyProvider(Microsoft.CodeAnalysis.Diagnostics.AnalyzerConfigOptions)"/>):
+/// with another provider the connection can be of that provider.</para>
 /// </summary>
 [DiagnosticAnalyzer(LanguageNames.CSharp)]
 public sealed class UnsupportedIsolationLevelAnalyzer : DiagnosticAnalyzer
@@ -57,7 +58,7 @@ public sealed class UnsupportedIsolationLevelAnalyzer : DiagnosticAnalyzer
             if (!argument.Value.ConstantValue.HasValue || argument.Value.ConstantValue.Value is null)
                 continue;
 
-            if (!AppliesToCamus(invocation, known))
+            if (!AppliesToCamus(invocation, known, context.Options))
                 return;
 
             long level = Convert.ToInt64(argument.Value.ConstantValue.Value);
@@ -76,7 +77,7 @@ public sealed class UnsupportedIsolationLevelAnalyzer : DiagnosticAnalyzer
         }
     }
 
-    private static bool AppliesToCamus(IInvocationOperation invocation, KnownSymbols known)
+    private static bool AppliesToCamus(IInvocationOperation invocation, KnownSymbols known, AnalyzerOptions options)
     {
         INamedTypeSymbol? type = invocation.Declared().ContainingType;
 
@@ -89,13 +90,13 @@ public sealed class UnsupportedIsolationLevelAnalyzer : DiagnosticAnalyzer
 
             // A receiver typed as the abstraction can be any provider's connection.
             if (receiver.IsSame(known.DbConnection) || receiver.IsSame(known.IDbConnection))
-                return known.CamusIsOnlyProvider;
+                return known.CamusIsOnlyProvider(options, invocation.Syntax.SyntaxTree);
 
             return false;
         }
 
         if (IsEntityFrameworkType(type))
-            return known.CamusIsOnlyProvider;
+            return known.CamusIsOnlyProvider(options, invocation.Syntax.SyntaxTree);
 
         return false;
     }
