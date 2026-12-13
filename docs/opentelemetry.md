@@ -27,9 +27,11 @@ The driver records a client span for:
 - each command execution, including DDL, EF Core and Dapper queries;
 - each typed insert (`CamusInsertCommand`);
 - `BEGIN`, `COMMIT` and `ROLLBACK`. Retries of an unresolved commit (`CADB0509`), or of a commit whose answer did not arrive, are `camusdb.retry` events on one span;
-- each pipeline exchange, as a `BATCH` span with `db.operation.batch.size`.
+- each pipeline send, as one `BATCH` span with `db.operation.batch.size`. This includes an EF Core `SaveChanges` that writes more than one row in a transaction. The statements of the send have no spans of their own.
 
 The span name is the operation and its tables, such as `SELECT orders customers`. Without a table, it is `{operation} {database}`, such as `SELECT shop`.
+
+A `BATCH` span follows the conventions for a batch. Its operation is `BATCH`, followed by the operation of its statements when all of them have the same one: `BATCH INSERT`. Its name adds each table that the statements name, once, such as `BATCH INSERT orders order_lines`. Its `db.query.text` is the text of the statements, separated by `; `. It also has `camusdb.pipeline.commit` (the send commits the transaction) and `camusdb.pipeline.exchanges`: 1 when the send was one exchange, more when the transport sent one statement at a time (REST, or a server that does not read the pipeline contract).
 
 Attributes, from the [database conventions](https://opentelemetry.io/docs/specs/semconv/database/):
 
@@ -37,7 +39,7 @@ Attributes, from the [database conventions](https://opentelemetry.io/docs/specs/
 | --- | --- |
 | `db.system.name` | `camusdb` |
 | `db.namespace` | `Database=` |
-| `db.operation.name` | First SQL keyword if known, or `BEGIN`, `COMMIT`, `ROLLBACK`, `BATCH` |
+| `db.operation.name` | First SQL keyword if known, or `BEGIN`, `COMMIT`, `ROLLBACK`, `BATCH`, `BATCH {operation}` |
 | `db.collection.name` | The table, if exactly one |
 | `db.query.summary` | Same as the span name, max 255 characters |
 | `server.address`, `server.port` | Endpoint used |

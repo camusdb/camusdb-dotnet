@@ -60,6 +60,27 @@ ctx.Robots.Remove(robot);
 await ctx.SaveChangesAsync();
 ```
 
+## Batching
+
+`SaveChanges` sends the rows it writes in batches. In a transaction, a batch of more than one row is one [pipeline](../client/transactions.md#pipelined-transactions) send: each row is its own statement, with its own parameters, and over gRPC the whole batch is one round trip to the server. EF Core begins a transaction for a `SaveChanges` that writes more than one row, so this is the usual case.
+
+```csharp
+await using var ctx = new AppDbContext();
+
+for (int i = 0; i < 100; i++)
+    ctx.Logs.Add(new Log { Message = $"event {i}" });
+
+await ctx.SaveChangesAsync(); // BEGIN, one exchange with 100 INSERT statements, COMMIT
+```
+
+- A batch holds at most 128 rows. Set `MaxBatchSize` to change it (see [Configuration](configuration.md#batch-size)). A value above 255 is read as 255, because one pipeline frame carries no more.
+- A batch also stops before its statements and parameter values pass about 768 KiB, so that it fits in one 1 MiB frame. A row that is larger is a batch of its own.
+- A batch of one row is one command. With no transaction (`AutoTransactionBehavior.Never`, or an ambient `TransactionScope`), each row is one command, as before.
+- Over REST, or to a server that does not read the pipeline contract, the pipeline sends one statement at a time. The results are the same.
+- Each row keeps its own result. The values that the server generates (`RETURNING`) go to the entity of their row. A stale concurrency token throws `DbUpdateConcurrencyException` for its own entity. A failed row throws `DbUpdateException` whose `Entries` holds its own entity, and the server rolls back the transaction, so nothing of the batch commits. A failure of the exchange itself (a lost connection) names every entity of the batch.
+- A conflict that EF can retry (`CADB0502`, `CADB0504`, `CADB0505`) throws `DbUpdateConcurrencyException`, as for one row.
+- EF Core logs and intercepts the batch as one command. Its text is the text of all its statements. A `DbCommandInterceptor` that changes that text owns it: the batch then runs the command as written, as one statement.
+
 ## Bulk Update and Delete
 
 These run one `UPDATE`/`DELETE` without loading entities:

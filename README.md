@@ -66,7 +66,7 @@ The links are absolute because NuGet shows this file as the package page.
 | --- | --- |
 | [Configuration](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/configuration.md) | Installation, `UseCamusDB`, retries, isolation defaults |
 | [Model and types](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/model-and-types.md) | Entities, type mapping, database lifecycle |
-| [Saving data](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/saving-data.md) | Insert, update, delete, bulk update and delete, truncate |
+| [Saving data](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/saving-data.md) | Insert, update, delete, batching, bulk update and delete, truncate |
 | [Queries](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/querying.md) | LINQ translation, strings, JSON, vector search, joins |
 | [Migrations](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/migrations.md) | Schema migrations, comments, large values |
 | [Views](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/views.md) | Views and materialized views |

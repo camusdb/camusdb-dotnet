@@ -66,6 +66,16 @@ A context logs in once per credential set. A query fails with `CADB0517` unless 
 
 EF statements are prepared automatically from the second run of the same SQL. See [Prepared statements](../client/prepared-statements.md) for settings and the `IN (…)` caveat.
 
+### Batch size
+
+`SaveChanges` sends up to 128 rows in one batch, which is one pipeline exchange in a transaction (see [Batching](saving-data.md#batching)). `MaxBatchSize` changes the limit. A value above 255 is read as 255. Pass 1 to send each row as its own command.
+
+```csharp
+var options = new DbContextOptionsBuilder<AppDbContext>()
+    .UseCamusDB("Endpoint=http://localhost:8082;Database=mydb", o => o.MaxBatchSize(64))
+    .Options;
+```
+
 ### Retry on failure
 
 `EnableRetryOnFailure` makes EF's execution strategy (retry policy) retry `SaveChangesAsync` and queries on `CADB0502`, `CADB0504`, `CADB0505`, or a message with `MustRetry`, `AlreadyLocked` or `commit returned Aborted`.

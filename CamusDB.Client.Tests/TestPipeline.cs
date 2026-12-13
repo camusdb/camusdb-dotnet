@@ -112,6 +112,10 @@ public class TestPipeline
         Assert.Equal("CADB0101", (await Assert.ThrowsAsync<CamusException>(() => bad)).Code);
         Assert.Equal("CADB0101", (await Assert.ThrowsAsync<CamusException>(() => after)).Code);
 
+        // The statement after the failed one fails with the same exception; the pipeline knows which
+        // statement failed first.
+        Assert.Equal(1, pipeline.LastFailedStatement);
+
         Assert.Equal(0, CallsTo(httpTest, 9402, "commit-transaction"));
         Assert.Equal(2, CallsTo(httpTest, 9402, "execute-sql-non-query"));
 
@@ -138,6 +142,9 @@ public class TestPipeline
         Assert.Equal("CADB0010", thrown.Code);
         Assert.Equal("CADB0010", (await Assert.ThrowsAsync<CamusException>(() => update)).Code);
         Assert.False(tx.IsStarted);
+
+        // The BEGIN failed, not a statement.
+        Assert.Equal(-1, pipeline.LastFailedStatement);
         Assert.Equal(0, CallsTo(httpTest, 9404, "execute-sql-non-query"));
 
         await tx.RollbackAsync();

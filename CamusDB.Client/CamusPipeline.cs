@@ -40,6 +40,9 @@ namespace CamusDB.Client;
 /// reported in <see cref="Exchanges"/>, which is the number the pipeline exists to lower: one per send
 /// over gRPC to a server that reads the pipeline contract, and one per statement — the ordinary cost —
 /// over REST or an older server, with the same results either way.</para>
+///
+/// <para><b>Timeout.</b> A send has the largest <see cref="CamusCommand.CommandTimeout"/> of its
+/// statements, or no limit when one of them has none.</para>
 /// </summary>
 public sealed class CamusPipeline
 {
@@ -69,6 +72,13 @@ public sealed class CamusPipeline
     /// did not.
     /// </summary>
     public int Exchanges => exchanges;
+
+    /// <summary>
+    /// The position, in queue order, of the statement whose own failure failed the last send, or -1: the
+    /// last send succeeded, or it failed as a whole (a <c>BEGIN</c> that failed, a lost exchange). The
+    /// statements after a failed one fail too, so their tasks cannot tell which one failed first.
+    /// </summary>
+    internal int LastFailedStatement { get; private set; } = -1;
 
     /// <summary>
     /// Queues a statement whose result is a reader — a <c>SELECT</c>, or a DML statement with a
@@ -131,11 +141,12 @@ public sealed class CamusPipeline
         Queued[] batch = queued.ToArray();
         queued.Clear();
         sending = true;
+        LastFailedStatement = -1;
 
         // One operation for the exchange. The statements in it get no spans of their own: they travel
-        // together and the server answers them together.
+        // together and the server answers them together. The span names their operation and tables.
         CamusOperation? operation = CamusOperation.IsEnabled
-            ? CamusOperation.Start(builder, "BATCH", batchSize: batch.Length)
+            ? CamusOperation.StartBatch(builder, StatementTexts(batch))
             : null;
         operation?.Activity?.SetTag("camusdb.pipeline.commit", commit);
 
@@ -173,11 +184,14 @@ public sealed class CamusPipeline
                 StreamSlot = claim is null ? transaction.StreamSlot : null,
                 Statements = statements,
                 Commit = commit,
-                TimeoutSeconds = builder.CommandTimeout,
+                TimeoutSeconds = TimeoutSeconds(batch),
             };
 
             PipelineTransportResult result = await builder.GetTransport().ExecutePipelineAsync(request, cancellationToken).ConfigureAwait(false);
             exchanges += result.Exchanges;
+
+            // 1 when the send travelled as one exchange; more when the transport sent one step at a time.
+            operation?.Activity?.SetTag("camusdb.pipeline.exchanges", result.Exchanges);
 
             if (claim is not null)
             {
@@ -199,6 +213,8 @@ public sealed class CamusPipeline
             {
                 PipelineStatementOutcome outcome = result.Statements[i];
                 batch[i].Settle(outcome);
+                if (outcome.Failure is not null && LastFailedStatement < 0 && result.StartFailure is null)
+                    LastFailedStatement = i;
 
                 // A pipelined statement teaches the router what a lone one would: without this the
                 // first frame of every transaction starts on the pool's rotation, two thirds of them
@@ -254,6 +270,37 @@ public sealed class CamusPipeline
     }
 
     private static void Observe(Task task) => _ = task.Exception;
+
+    /// <summary>
+    /// The timeout of a send: the largest <see cref="CamusCommand.CommandTimeout"/> of its statements,
+    /// because the send runs all of them, or 0 (no limit) when one of them has none. A send with no
+    /// statement, a commit alone, uses the connection's timeout. A command takes the connection's timeout
+    /// when it is created, so a send of such commands uses it too.
+    /// </summary>
+    private int TimeoutSeconds(Queued[] batch)
+    {
+        if (batch.Length == 0)
+            return builder.CommandTimeout;
+
+        int timeout = 0;
+        foreach (Queued item in batch)
+        {
+            int seconds = item.Command.CommandTimeout;
+            if (seconds <= 0)
+                return 0;
+            timeout = Math.Max(timeout, seconds);
+        }
+
+        return timeout;
+    }
+
+    private static string[] StatementTexts(Queued[] batch)
+    {
+        string[] texts = new string[batch.Length];
+        for (int i = 0; i < batch.Length; i++)
+            texts[i] = batch[i].Command.StatementText;
+        return texts;
+    }
 
     /// <summary>One queued statement and the completion its caller holds.</summary>
     private sealed class Queued

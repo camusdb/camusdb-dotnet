@@ -374,9 +374,53 @@ public sealed class TestTelemetry : IDisposable
         await pipeline.CommitAsync();
         await Task.WhenAll(one, two);
 
-        Activity span = Single($"BATCH {database}");
+        // The statements have one operation and one table, so the span names both.
+        Activity span = Single("BATCH UPDATE robots");
         Assert.Equal(2, span.GetTagItem("db.operation.batch.size"));
+        Assert.Equal("BATCH UPDATE", span.GetTagItem("db.operation.name"));
+        Assert.Equal("BATCH UPDATE robots", span.GetTagItem("db.query.summary"));
+        Assert.Equal("robots", span.GetTagItem("db.collection.name"));
         Assert.Equal(true, span.GetTagItem("camusdb.pipeline.commit"));
+        Assert.Null(span.GetTagItem("db.query.text"));
+
+        // The fake transport is REST-like: one exchange for each statement and one for the commit.
+        Assert.Equal(3, span.GetTagItem("camusdb.pipeline.exchanges"));
+    }
+
+    [Fact]
+    public async Task Pipeline_OfSeveralOperations_NamesBatchAndEachTableOnce()
+    {
+        (CamusConnection connection, _) = Connect("TraceQueryText=true");
+
+        await using CamusTransaction transaction = await connection.BeginTransactionAsync();
+        CamusPipeline pipeline = transaction.CreatePipeline();
+
+        using CamusCommand first = connection.CreateCamusCommand("INSERT INTO rewards (id) VALUES (1)");
+        using CamusCommand second = connection.CreateCamusCommand("UPDATE claims SET n = 2");
+        using CamusCommand third = connection.CreateCamusCommand("INSERT INTO rewards (id) VALUES (3)");
+        Task<int> one = pipeline.QueueNonQuery(first);
+        Task<int> two = pipeline.QueueNonQuery(second);
+        Task<int> three = pipeline.QueueNonQuery(third);
+        await pipeline.SendAsync();
+        await Task.WhenAll(one, two, three);
+
+        Activity span = Single("BATCH rewards claims");
+        Assert.Equal("BATCH", span.GetTagItem("db.operation.name"));
+        Assert.Equal(3, span.GetTagItem("db.operation.batch.size"));
+        Assert.Null(span.GetTagItem("db.collection.name"));
+        Assert.Equal(
+            "INSERT INTO rewards (id) VALUES (1); UPDATE claims SET n = 2; INSERT INTO rewards (id) VALUES (3)",
+            span.GetTagItem("db.query.text"));
+    }
+
+    [Theory]
+    [InlineData(new[] { "INSERT INTO a VALUES (1)", "insert into b values (2)" }, "BATCH INSERT")]
+    [InlineData(new[] { "INSERT INTO a VALUES (1)", "UPDATE a SET x = 1" }, "BATCH")]
+    [InlineData(new[] { "INSERT INTO a VALUES (1)", "frobnicate" }, "BATCH")]
+    [InlineData(new string[0], "BATCH")]
+    public void BatchOperationName_IsBatchAndTheCommonOperation(string[] statements, string expected)
+    {
+        Assert.Equal(expected, CamusOperation.BatchOperationName(statements));
     }
 
     [Theory]

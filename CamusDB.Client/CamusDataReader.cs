@@ -16,11 +16,21 @@ public class CamusDataReader : DbDataReader
 {
     private bool isClosed;
 
-    private readonly CamusRowSource source;
+    private CamusRowSource source;
 
-    private readonly string[] columnNames;
+    private string[] columnNames;
 
     private readonly CamusOperation? operation;
+
+    /// <summary>The result sets after the current one, for a reader over several statements. Null for
+    /// a reader over one statement.</summary>
+    private readonly CamusRowSource[]? laterResults;
+
+    private int nextResult;
+
+    /// <summary>The rows that all the statements of a reader over several statements wrote. Null for a
+    /// reader over one statement, which reports the count of its row source.</summary>
+    private readonly int? totalRecordsAffected;
 
     public override int Depth => 0;
 
@@ -30,7 +40,7 @@ public class CamusDataReader : DbDataReader
 
     public override bool IsClosed => isClosed;
 
-    public override int RecordsAffected => source.RecordsAffected;
+    public override int RecordsAffected => totalRecordsAffected ?? source.RecordsAffected;
 
     public override object this[string name] => GetValue(GetOrdinal(name));
 
@@ -74,6 +84,32 @@ public class CamusDataReader : DbDataReader
         columnNames = source.ColumnNames;
         CacheMetadata = cacheMetadata;
         this.operation = operation;
+    }
+
+    private CamusDataReader(CamusRowSource first, CamusRowSource[] laterResults, int recordsAffected)
+        : this(first)
+    {
+        this.laterResults = laterResults;
+        totalRecordsAffected = recordsAffected;
+    }
+
+    /// <summary>
+    /// A reader over the result sets of several statements, such as the statements of one pipeline that
+    /// return rows. It starts on the first result set, and <see cref="NextResult"/> moves to the next
+    /// one. <see cref="RecordsAffected"/> is <paramref name="recordsAffected"/>: the rows that all the
+    /// statements wrote, also the statements that return no result set. With no result set, the reader
+    /// has no columns and no rows.
+    /// </summary>
+    internal static CamusDataReader OfResults(IReadOnlyList<CamusDataReader> results, int recordsAffected)
+    {
+        if (results.Count == 0)
+            return new CamusDataReader(CamusRowSource.Buffered(CamusResultSet.Empty, recordsAffected), [], recordsAffected);
+
+        CamusRowSource[] later = new CamusRowSource[results.Count - 1];
+        for (int i = 1; i < results.Count; i++)
+            later[i - 1] = results[i].source;
+
+        return new CamusDataReader(results[0].source, later, recordsAffected);
     }
 
     public override void Close()
@@ -122,7 +158,23 @@ public class CamusDataReader : DbDataReader
         }
     }
 
-    public override bool NextResult() => false;
+    /// <summary>
+    /// Moves to the next result set. A reader over one statement has one result set, so this returns
+    /// <see langword="false"/>. A reader over several statements moves to the result set of the next
+    /// statement that returned one.
+    /// </summary>
+    public override bool NextResult()
+    {
+        if (laterResults is null || nextResult >= laterResults.Length)
+            return false;
+
+        ThrowIfClosed();
+
+        source.Dispose();
+        source = laterResults[nextResult++];
+        columnNames = source.ColumnNames;
+        return true;
+    }
 
     /// <summary>
     /// Resolves a column name to its ordinal. The server stores identifiers in the case they were
@@ -842,6 +894,11 @@ public class CamusDataReader : DbDataReader
         {
             Close();
             source.Dispose();
+            if (laterResults is not null)
+            {
+                for (int i = nextResult; i < laterResults.Length; i++)
+                    laterResults[i].Dispose();
+            }
         }
 
         base.Dispose(disposing);
@@ -851,6 +908,11 @@ public class CamusDataReader : DbDataReader
     {
         Close();
         await source.DisposeAsync().ConfigureAwait(false);
+        if (laterResults is not null)
+        {
+            for (int i = nextResult; i < laterResults.Length; i++)
+                await laterResults[i].DisposeAsync().ConfigureAwait(false);
+        }
         await base.DisposeAsync().ConfigureAwait(false);
     }
 

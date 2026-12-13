@@ -1,22 +1,27 @@
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Update;
-using Microsoft.EntityFrameworkCore.Update.Internal;
 
 namespace CamusDB.EntityFrameworkCore;
 
 /// <summary>
-/// Creates single-row modification command batches for CamusDB.
-/// Uses EF Core's <see cref="SingularModificationCommandBatch"/> so that
-/// the provider DI graph boots correctly before the real batch implementation
-/// is wired up in Milestone 3.
+/// Creates the <see cref="CamusModificationCommandBatch"/> batches of <c>SaveChanges</c>. A batch holds
+/// at most the context's <c>MaxBatchSize</c> rows (<see cref="CamusDBDbContextOptionsBuilder.MaxBatchSize"/>),
+/// or <see cref="CamusModificationCommandBatch.DefaultMaxBatchSize"/> when the context does not set it,
+/// and never more than <see cref="CamusModificationCommandBatch.MaxStatementsPerBatch"/>.
 /// </summary>
 public sealed class CamusModificationCommandBatchFactory : IModificationCommandBatchFactory
 {
     private readonly ModificationCommandBatchFactoryDependencies _dependencies;
 
-    public CamusModificationCommandBatchFactory(ModificationCommandBatchFactoryDependencies dependencies)
+    private readonly int _maxBatchSize;
+
+    public CamusModificationCommandBatchFactory(ModificationCommandBatchFactoryDependencies dependencies, IDbContextOptions options)
     {
         _dependencies = dependencies;
+        _maxBatchSize = Math.Min(
+            options.FindExtension<CamusDBOptionsExtension>()?.MaxBatchSize ?? CamusModificationCommandBatch.DefaultMaxBatchSize,
+            CamusModificationCommandBatch.MaxStatementsPerBatch);
     }
 
-    public ModificationCommandBatch Create() => new CamusModificationCommandBatch(_dependencies);
+    public ModificationCommandBatch Create() => new CamusModificationCommandBatch(_dependencies, _maxBatchSize);
 }

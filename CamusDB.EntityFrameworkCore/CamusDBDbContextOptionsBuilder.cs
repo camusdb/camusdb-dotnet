@@ -64,6 +64,28 @@ public sealed class CamusDBDbContextOptionsBuilder
         return this;
     }
 
+    /// <summary>
+    /// Sets the most rows that <c>SaveChanges</c> sends in one batch. The default is
+    /// <see cref="CamusModificationCommandBatch.DefaultMaxBatchSize"/> (128).
+    ///
+    /// <para>In a transaction, a batch of more than one row is one pipeline exchange with the server. A
+    /// <c>SaveChanges</c> that writes more rows than this makes one exchange per batch. A value above
+    /// <see cref="CamusModificationCommandBatch.MaxStatementsPerBatch"/> (255) is read as 255, because one
+    /// pipeline frame carries no more. Pass 1 to send each row as its own command.</para>
+    /// </summary>
+    public CamusDBDbContextOptionsBuilder MaxBatchSize(int maxBatchSize)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBatchSize, 1);
+
+        var infrastructure = (IDbContextOptionsBuilderInfrastructure)OptionsBuilder;
+        var extension = (CamusDBOptionsExtension)(
+            OptionsBuilder.Options.FindExtension<CamusDBOptionsExtension>() ?? new CamusDBOptionsExtension()
+        ).WithMaxBatchSize(maxBatchSize);
+
+        infrastructure.AddOrUpdateExtension(extension);
+        return this;
+    }
+
     public CamusDBDbContextOptionsBuilder EnableRetryOnFailure(
         int maxRetryCount = 15,
         TimeSpan? maxRetryDelay = null,

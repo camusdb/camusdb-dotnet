@@ -126,6 +126,26 @@ internal sealed class CamusOperation
     /// </summary>
     internal static CamusOperation? Start(
         CamusConnectionStringBuilder builder, string? operationName, string? collection = null, string? queryText = null, int batchSize = 0)
+        => StartCore(builder, operationName, collection, queryText, batchSize, statements: null);
+
+    /// <summary>
+    /// Starts the operation of one pipeline exchange, which sends <paramref name="statements"/> together.
+    /// The attributes follow the conventions for a batch:
+    /// <list type="bullet">
+    /// <item><c>db.operation.name</c> is <c>BATCH</c>, followed by the operation of the statements when
+    /// all of them have the same one, as in <c>BATCH INSERT</c>.</item>
+    /// <item><c>db.query.summary</c>, which is also the span name, adds each table that the statements
+    /// name, once, as in <c>BATCH INSERT orders order_lines</c>.</item>
+    /// <item><c>db.query.text</c>, when the connection string sets <c>TraceQueryText</c>, is the
+    /// statements, separated by <c>; </c>.</item>
+    /// </list>
+    /// </summary>
+    internal static CamusOperation? StartBatch(CamusConnectionStringBuilder builder, IReadOnlyList<string> statements)
+        => StartCore(builder, BatchOperationName(statements), collection: null, queryText: null, statements.Count, statements);
+
+    private static CamusOperation? StartCore(
+        CamusConnectionStringBuilder builder, string? operationName, string? collection, string? queryText, int batchSize,
+        IReadOnlyList<string>? statements)
     {
         bool timed = CamusTelemetry.OperationDuration.Enabled;
         if (!timed && !CamusTelemetry.Source.HasListeners())
@@ -141,7 +161,16 @@ internal sealed class CamusOperation
                 activity.SetTag("db.namespace", database);
             if (operationName is not null)
                 activity.SetTag("db.operation.name", operationName);
-            SetTarget(activity, operationName, collection, queryText);
+            if (statements is not null)
+            {
+                SetTarget(activity, operationName, BatchTables(statements));
+                if (statements.Count > 0 && builder.TraceQueryTextMode != CamusQueryTextMode.Off)
+                    queryText = string.Join("; ", statements);
+            }
+            else
+            {
+                SetTarget(activity, operationName, collection, queryText);
+            }
             if (batchSize > 0)
                 activity.SetTag("db.operation.batch.size", batchSize);
             if (queryText is not null)
@@ -166,17 +195,52 @@ internal sealed class CamusOperation
     }
 
     /// <summary>
+    /// The operation name of a batch: <c>BATCH</c>, followed by the operation of the statements when all
+    /// of them have the same known operation.
+    /// </summary>
+    internal static string BatchOperationName(IReadOnlyList<string> statements)
+    {
+        string? common = null;
+        for (int i = 0; i < statements.Count; i++)
+        {
+            string? name = OperationName(statements[i]);
+            if (name is null || (common is not null && !string.Equals(name, common, StringComparison.Ordinal)))
+                return "BATCH";
+            common = name;
+        }
+
+        return common is null ? "BATCH" : string.Concat("BATCH ", common);
+    }
+
+    /// <summary>The tables that the statements of a batch name, in the order they name them, each once.</summary>
+    private static List<string> BatchTables(IReadOnlyList<string> statements)
+    {
+        List<string> tables = [];
+        for (int i = 0; i < statements.Count; i++)
+        {
+            foreach (string table in CamusQueryText.Tables(statements[i]))
+            {
+                if (!tables.Contains(table, StringComparer.Ordinal))
+                    tables.Add(table);
+            }
+        }
+
+        return tables;
+    }
+
+    /// <summary>
     /// Sets the table attributes of a sampled span from the tables its SQL text names:
     /// <c>db.collection.name</c> when it names one, and <c>db.query.summary</c>, which also becomes the
     /// span name, when it names any. A typed insert passes its table as <paramref name="collection"/>.
     /// The text is read only for a sampled span, so an unsampled one costs nothing.
     /// </summary>
     private static void SetTarget(Activity activity, string? operationName, string? collection, string? queryText)
-    {
-        List<string> tables = collection is not null
+        => SetTarget(activity, operationName, collection is not null
             ? [collection]
-            : queryText is not null ? CamusQueryText.Tables(queryText) : [];
+            : queryText is not null ? CamusQueryText.Tables(queryText) : []);
 
+    private static void SetTarget(Activity activity, string? operationName, List<string> tables)
+    {
         if (tables.Count == 1)
             activity.SetTag("db.collection.name", tables[0]);
 
