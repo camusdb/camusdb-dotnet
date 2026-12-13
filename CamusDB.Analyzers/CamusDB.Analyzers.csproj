@@ -5,7 +5,8 @@
 
        Roslyn loads analyzers only from netstandard2.0. Microsoft.CodeAnalysis.CSharp is pinned to 4.8, the
        compiler of the .NET 8.0.1xx SDK: a compiler older than the version referenced here refuses to load
-       the analyzer (CS8032), and CamusDB.Client still targets net8.0. -->
+       the analyzer (CS8032). CamusDB.Client now targets net10.0 and later, so every SDK that can build a
+       consumer has a newer compiler, and the pin only keeps the rules loadable everywhere. -->
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
     <LangVersion>latest</LangVersion>

@@ -14,6 +14,39 @@ Or, in the Visual Studio Package Manager Console:
 Install-Package CamusDB.Client
 ```
 
+### Supported target frameworks
+
+`CamusDB.Client`, `CamusDB.Dapper`, `CamusDB.OpenTelemetry` and `CamusDB.EntityFrameworkCore` have a `net10.0` build and a `net11.0` build. NuGet picks the build from the target framework of your project:
+
+| Your project targets | Build |
+| --- | --- |
+| `net10.0` | `net10.0` |
+| `net11.0` or later | `net11.0`, compiled with runtime async |
+
+- Releases up to 0.20.2 also have `net8.0` and `net9.0` builds. Later releases do not. On a project that targets `net8.0` or `net9.0`, a later release fails the restore with `NU1202` (package not compatible). Keep 0.20.2 on that project, or move the project to .NET 10 or later.
+- For the EF Core version of each build, see [EF Core: supported versions](../efcore/configuration.md#supported-versions).
+
+### Runtime async
+
+The `net11.0` build is compiled with runtime async, a .NET 11 feature. The .NET 11 runtime suspends and resumes each async method of the driver itself. The compiler does not generate a state machine class for the method. The runtime allocates less memory on an `await` that suspends, and it does not save and restore the `ExecutionContext` when there is nothing to restore.
+
+Your code does not change:
+
+- The methods return the same `Task` and `ValueTask` types.
+- `ConfigureAwait(false)`, `AsyncLocal<T>` and `Activity.Current` work the same. Thus the trace of a statement still flows into its spans. See [OpenTelemetry](../opentelemetry.md).
+- Your project does not need runtime async to use the `net11.0` build. Code with state machines and code with runtime async call each other with no change.
+- Exception stack traces are the same. Live stack traces, for example in a profiler, in the debugger or from `new StackTrace()`, show no `MoveNext` frames from the driver.
+
+To use runtime async in your own `net11.0` project, add this to the project file:
+
+```xml
+<PropertyGroup>
+  <Features>$(Features);runtime-async=on</Features>
+</PropertyGroup>
+```
+
+The `net10.0` build keeps the state machines, because the .NET 10 runtime cannot run runtime async.
+
 ## Configuration
 
 ```csharp

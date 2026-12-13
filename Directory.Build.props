@@ -1,0 +1,19 @@
+<Project>
+
+  <!-- Runtime async (.NET 11): the C# compiler emits each async method as a method that the runtime suspends and
+       resumes itself, instead of a compiler-generated state machine class with a builder. The runtime then
+       allocates less on a suspended await and skips the save and restore of the ExecutionContext when there
+       is nothing to restore. Live stack traces show no MoveNext frames, and the debugger steps across an await
+       without the builder code. Exception stack traces stay the same.
+
+       The compiler can emit it only against a runtime that supports it, so it is on for net11.0 and later
+       builds only. The net10.0 builds keep the state machines.
+
+       To build without it, for example to compare the two forms in a benchmark:
+         dotnet build -t:Rebuild -p:CamusRuntimeAsync=false
+       Rebuild, because an incremental build does not see a change to this property and keeps the old assemblies. -->
+  <PropertyGroup Condition="'$(CamusRuntimeAsync)' != 'false' and '$(TargetFramework)' != '' and $([MSBuild]::IsTargetFrameworkCompatible('$(TargetFramework)', 'net11.0'))">
+    <Features>$(Features);runtime-async=on</Features>
+  </PropertyGroup>
+
+</Project>

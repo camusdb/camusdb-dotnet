@@ -60,13 +60,9 @@ public static class CamusTelemetry
     internal static readonly Histogram<double> OperationDuration = Meter.CreateHistogram<double>(
         "db.client.operation.duration",
         unit: "s",
-#if NET9_0_OR_GREATER
         description: "Duration of database client operations.",
         tags: null,
         advice: new InstrumentAdvice<double> { HistogramBucketBoundaries = [0.001, 0.005, 0.01, 0.05, 0.1, 0.5, 1, 5, 10] });
-#else
-        description: "Duration of database client operations.");
-#endif
 
     // After Meter: the instruments of CamusMetrics are created on it.
     private static readonly bool MetricsCreated = CamusMetrics.Initialize();
@@ -286,9 +282,7 @@ internal sealed class CamusOperation
                     activity.SetTag("error.type", errorType);
                     if (statusCode is not null)
                         activity.SetTag("db.response.status_code", statusCode);
-#if NET9_0_OR_GREATER
                     activity.AddException(exception);
-#endif
                 }
                 activity.SetStatus(ActivityStatusCode.Error, exception.Message);
             }

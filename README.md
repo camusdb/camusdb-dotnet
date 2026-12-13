@@ -9,6 +9,8 @@
 | `CamusDB.Dapper` | Use [Dapper](https://github.com/DapperLib/Dapper), a small mapper from SQL rows to C# objects, with the CamusDB types. |
 | `CamusDB.OpenTelemetry` | Collect the traces and metrics of the driver with the OpenTelemetry SDK. |
 
+The packages target `net10.0` and `net11.0`. The `net11.0` build uses runtime async, a .NET 11 feature. See [Supported target frameworks](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/connection.md#supported-target-frameworks).
+
 ## Quick start
 
 1. Start a CamusDB server. This example uses the REST port `5095` on your computer.
