@@ -188,6 +188,43 @@ public class TestGrpcBatcherFrames
     }
 
     [Fact]
+    public async Task AnOpWhoseTokenIsAlreadyCancelledIsCancelledAndNeverWritten()
+    {
+        // Register runs its callback inline for a cancelled token, before the enqueue has gone any further.
+        await using Harness h = new();
+        CancellationToken cancelled = new(canceled: true);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnqueueQueryAsync(Sql("query"), slotIndex: 0, cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnqueueNonQueryAsync(Sql("nonquery"), slotIndex: 0, cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnqueueStartAsync(Sql(""), slotIndex: 0, cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnqueueCommitAsync(new SqlRequest { TxnHandle = Handle }, slotIndex: 0, cancelled));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnsurePreparedAsync(slotIndex: 0, "db", "prepare", cancelled));
+
+        await h.Batcher.EnqueueNonQueryAsync(Sql("after"), slotIndex: 0, default);
+
+        Assert.Equal([new Written(false, ["after"])], h.Transport(0).Messages);
+    }
+
+    [Fact]
+    public async Task ARollbackWhoseTokenIsAlreadyCancelledIsStillWritten()
+    {
+        await using Harness h = new();
+
+        await h.Batcher.EnqueueStartAsync(Sql(""), slotIndex: 0, default);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => h.Batcher.EnqueueRollbackAsync(
+                new SqlRequest { TxnHandle = Handle }, slotIndex: 0, new CancellationToken(canceled: true)));
+
+        Assert.True(await EventuallyAsync(() => h.Transport(0).Messages.Any(message => message.Ops.Contains("<Rollback>"))));
+    }
+
+    [Fact]
     public async Task TheItemLimitSplitsADrain()
     {
         await using Harness h = new();

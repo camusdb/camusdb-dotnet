@@ -191,14 +191,7 @@ internal sealed class GrpcBatcher : IAsyncDisposable
 
             conditionalCommit |= source.Kind == BatchStatementKind.CommitIfOk;
 
-            if (ct.CanBeCanceled)
-                op.Registration = ct.Register(static state =>
-                {
-                    PendingOp o = (PendingOp)state!;
-                    o.Owner!.Fault(o, new OperationCanceledException());
-                }, op);
-
-            pending[id] = op;
+            Track(op, ct);
             items[i] = new QueuedItem(wire, op, source.ExpectedTransportId, group);
             tasks[i] = op.Promise.Task;
         }
@@ -230,17 +223,9 @@ internal sealed class GrpcBatcher : IAsyncDisposable
         int slot = slotIndex ?? NextRoundRobin();
         int id = Interlocked.Increment(ref requestIdSeq);
 
-        PendingOp op = new(id, kind, HandleKey(request.TxnHandle));
+        PendingOp op = new(id, kind, HandleKey(request.TxnHandle)) { Owner = this };
 
-        if (ct.CanBeCanceled)
-            op.Registration = ct.Register(static state =>
-            {
-                PendingOp o = (PendingOp)state!;
-                o.Owner!.Fault(o, new OperationCanceledException());
-            }, op);
-        op.Owner = this;
-
-        pending[id] = op;
+        Track(op, ct);
 
         BatchExecuteRequest wire = new() { RequestId = id, Kind = kind, Request = request };
         Slot target = slots[slot];
@@ -256,6 +241,27 @@ internal sealed class GrpcBatcher : IAsyncDisposable
                 Stopwatch.GetTimestamp());
 
         return ((T)result!, op.TransportId);
+    }
+
+    /// <summary>
+    /// Makes an op findable by its id, and only then ties it to the caller's token. The order matters: for
+    /// a token that is already cancelled, <c>Register</c> runs the callback before it returns, and
+    /// <see cref="Fault"/> does nothing for an op that is not pending — so an op registered first would
+    /// lose its cancellation and run with nothing left to stop it.
+    ///
+    /// <para>The caller places the op on the inbox afterwards even when it is already cancelled. The pump
+    /// decides what is still written: a ROLLBACK or a CLOSE is, everything else is left out.</para>
+    /// </summary>
+    private void Track(PendingOp op, CancellationToken ct)
+    {
+        pending[op.RequestId] = op;
+
+        if (ct.CanBeCanceled)
+            op.Registration = ct.Register(static state =>
+            {
+                PendingOp o = (PendingOp)state!;
+                o.Owner.Fault(o, new OperationCanceledException());
+            }, op);
     }
 
     // ─── Prepared statements ──────────────────────────────────────────────────
@@ -1258,7 +1264,7 @@ internal sealed class GrpcBatcher : IAsyncDisposable
         public List<ResultRow>? Rows;
 
         public long TransportId;
-        public GrpcBatcher? Owner;
+        public required GrpcBatcher Owner;
         public CancellationTokenRegistration Registration;
 
         /// <summary>Round-trip profile stamps, in <see cref="Stopwatch"/> ticks. <see cref="EnqueuedAt"/>

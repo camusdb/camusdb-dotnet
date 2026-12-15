@@ -194,6 +194,24 @@ public class TestGrpcBatcherPipeline
     }
 
     [Fact]
+    public async Task APipelineWhoseTokenIsAlreadyCancelledIsNeverWritten()
+    {
+        // Written, it would commit a transaction whose caller was told it is cancelled.
+        await using Harness h = new();
+
+        Task<object?>[] tasks = h.Batcher.EnqueuePipeline(
+            [Start(), NonQuery("update a"), CommitIfOk()], slotIndex: 0, new CancellationToken(canceled: true));
+
+        foreach (Task<object?> task in tasks)
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+
+        await h.Batcher.EnqueueNonQueryAsync(Sql("after"), slotIndex: 0, default);
+
+        Assert.Equal(["after"], h.Transport(0).Messages.SelectMany(m => m.Ops));
+        Assert.Empty(h.Transport(0).Committed);
+    }
+
+    [Fact]
     public async Task ATransactionBegunByAPipelineKeepsItsStreamAcrossARotationAndReleasesItWhenCommitted()
     {
         await using Harness h = new();
