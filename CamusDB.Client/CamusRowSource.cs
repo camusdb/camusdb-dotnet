@@ -34,6 +34,9 @@ internal abstract class CamusRowSource : IDisposable, IAsyncDisposable
     /// <summary>Declared column types, or null when the shape is only knowable from the current row.</summary>
     public abstract ColumnType[]? ColumnTypes { get; }
 
+    /// <summary>True at each string column that the server marked as an interval; null when there are none.</summary>
+    public virtual bool[]? IntervalColumns => null;
+
     /// <summary>True when the result has at least one row (known up front, even before the first read).</summary>
     public abstract bool HasRows { get; }
 
@@ -70,6 +73,8 @@ internal abstract class CamusRowSource : IDisposable, IAsyncDisposable
         public override string[] ColumnNames => resultSet.ColumnNames;
 
         public override ColumnType[]? ColumnTypes => resultSet.ColumnTypes;
+
+        public override bool[]? IntervalColumns => resultSet.IntervalColumns;
 
         public override bool HasRows => resultSet.RowCount > 0;
 

@@ -41,4 +41,12 @@ public sealed class CamusColumnSchema
     [JsonPropertyName("jsonbAsText")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? JsonbAsText { get; set; }
+
+    /// <summary>
+    /// True on a <see cref="ColumnType.String"/> column whose cells are intervals in their ISO-8601 text
+    /// (<c>P1DT2H</c>). Null on every other column, and from a server older than the field.
+    /// </summary>
+    [JsonPropertyName("intervalAsText")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? IntervalAsText { get; set; }
 }

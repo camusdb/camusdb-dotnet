@@ -282,6 +282,72 @@ public class TestIntervalValues
         Assert.Contains("Integer64", ex.Message);
     }
 
+    // ─── The interval mark of a column ────────────────────────────────────────
+
+    private const string MarkedColumns =
+        """[{"name":"difference","type":3,"intervalAsText":true},{"name":"plain","type":3},{"name":"days","type":2}]""";
+
+    private static void AssertOnlyTheMarkedColumnIsAnInterval(CamusDataReader reader)
+    {
+        Assert.Equal(["Interval", "String", "Integer64"], Enumerable.Range(0, 3).Select(reader.GetDataTypeName));
+        Assert.Equal(typeof(string), reader.GetFieldType(0));
+
+        Assert.True(reader.Read());
+        Assert.Equal("P5DT12H37M", reader.GetString(0));
+        Assert.Equal("P5DT12H37M", reader.GetString(1));
+    }
+
+    [Fact]
+    public void RestMarkNamesTheIntervalColumn()
+    {
+        using JsonDocument columns = JsonDocument.Parse(MarkedColumns);
+        using JsonDocument rows = JsonDocument.Parse("""[["P5DT12H37M", "P5DT12H37M", 6]]""");
+
+        using CamusDataReader fromDom = new(CamusResultSet.FromWire(columns.RootElement, rows.RootElement));
+        AssertOnlyTheMarkedColumnIsAnInterval(fromDom);
+
+        List<CamusColumnSchema> list = JsonSerializer.Deserialize<List<CamusColumnSchema>>(MarkedColumns)!;
+        using CamusDataReader fromList = new(CamusResultSet.FromWire(list, rows.RootElement));
+        AssertOnlyTheMarkedColumnIsAnInterval(fromList);
+
+        using CamusDataReader empty = new(CamusResultSet.EmptyWithSchema(list));
+        Assert.Equal("Interval", empty.GetDataTypeName(0));
+    }
+
+    [Fact]
+    public async Task RestStreamMarkNamesTheIntervalColumn()
+    {
+        string body = $$"""{"columns":{{MarkedColumns}}}""" + "\n" + """["P5DT12H37M","P5DT12H37M",6]""" + "\n" + """{"status":"ok"}""" + "\n";
+        using MemoryStream stream = new(System.Text.Encoding.UTF8.GetBytes(body));
+
+        using CamusDataReader reader = new(await NdjsonStreamRowSource.CreateAsync(responseHandle: null, stream, default));
+        AssertOnlyTheMarkedColumnIsAnInterval(reader);
+    }
+
+    [Fact]
+    public void GrpcMarkNamesTheIntervalColumn()
+    {
+        Grpc.ResultSchema schema = new();
+        schema.Columns.Add(new Grpc.ColumnSchema { Name = "difference", Type = Grpc.ColumnType.String, IntervalAsText = true });
+        schema.Columns.Add(new Grpc.ColumnSchema { Name = "plain", Type = Grpc.ColumnType.String });
+
+        (_, ColumnType[] types, bool[]? intervals) = GrpcStreamRowSource.ReadSchema(schema);
+        Assert.Equal([ColumnType.String, ColumnType.String], types);
+        Assert.Equal([true, false], intervals);
+
+        schema.Columns[0].IntervalAsText = false;
+        Assert.Null(GrpcStreamRowSource.ReadSchema(schema).Intervals);
+    }
+
+    [Fact]
+    public void AColumnWithNoMarkIsAString()
+    {
+        // A server older than the mark sends the same column with no mark.
+        using CamusDataReader reader = ReaderFor("""[["P1D"]]""");
+
+        Assert.Equal("String", reader.GetDataTypeName(0));
+    }
+
     // ─── Dapper ───────────────────────────────────────────────────────────────
 
     [Fact]

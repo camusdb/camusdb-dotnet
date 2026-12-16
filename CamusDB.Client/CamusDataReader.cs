@@ -202,7 +202,18 @@ public class CamusDataReader : DbDataReader
 
     public override string GetName(int ordinal) => columnNames[ordinal];
 
-    public override string GetDataTypeName(int ordinal) => ColumnTypeAt(ordinal).ToString();
+    /// <summary>
+    /// The name of the column's <see cref="ColumnType"/>, or <c>Interval</c> for an interval column. An
+    /// interval arrives as its ISO-8601 text in a string column, so <see cref="GetFieldType"/> is
+    /// <see cref="string"/>, and this name tells it from a string with the same text. A server older than
+    /// the interval mark gives <c>String</c>.
+    /// </summary>
+    public override string GetDataTypeName(int ordinal)
+    {
+        ColumnType type = ColumnTypeAt(ordinal);
+
+        return type == ColumnType.String && source.IntervalColumns?[ordinal] == true ? "Interval" : type.ToString();
+    }
 
     /// <summary>
     /// Resolves a column's declared type. Prefers the server-supplied schema (available even with zero

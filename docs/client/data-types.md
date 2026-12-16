@@ -110,6 +110,7 @@ string exact = reader.GetString(1);
 An interval (server 2026-11-13 or later) is a span of months, days and microseconds, as in PostgreSQL. It is an expression value only: no column, array element or stored value can be an interval. Use it for date arithmetic: `created > now() - INTERVAL '7 days'`, `finished - started`, `ts + INTERVAL 1 MONTH`.
 
 - A result interval arrives as ISO-8601 text (`P1DT2H`, `P-7D`, `PT0S`) in a `STRING` column, on REST and gRPC.
+- `GetDataTypeName` returns `Interval` for such a column, and `String` for other text. A server older than the interval mark gives `String` for both.
 - `GetTimeSpan`, `GetFieldValue<TimeSpan>` read it as a `TimeSpan`. An interval with months (for example from `age(a, b)`) throws `InvalidCastException`, because a `TimeSpan` has no months.
 - `GetInterval`, `GetFieldValue<CamusInterval>` read every interval. `CamusInterval` holds `Months`, `Days` and `Microseconds`; `ToString()` gives the ISO-8601 text, and `ToTimeSpan()` converts one with no months.
 - A `TimeSpan` or `CamusInterval` parameter binds as its ISO-8601 text (also with no `ColumnType`, and with `DbType.Time`). The server does not read text as an interval by itself, so cast it: `CAST(@p AS interval)`. The server rounds the seconds to a microsecond.

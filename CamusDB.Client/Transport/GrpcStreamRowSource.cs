@@ -52,6 +52,7 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
 
     private readonly string[] names;
     private readonly ColumnType[] types;
+    private readonly bool[]? intervals;
 
     // The schema is read at construction; to answer HasRows up front the first row is prefetched too.
     private ColumnValue[]? pending;
@@ -72,7 +73,8 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
         Func<RpcException, CamusException> translate,
         Action<global::Grpc.Core.Metadata>? observeTrailers,
         string[] names,
-        ColumnType[] types)
+        ColumnType[] types,
+        bool[]? intervals)
     {
         this.call = call;
         this.idle = idle;
@@ -81,6 +83,7 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
         this.observeTrailers = observeTrailers;
         this.names = names;
         this.types = types;
+        this.intervals = intervals;
         scratch = new ColumnValue[types.Length];
         spare = new ColumnValue[types.Length];
     }
@@ -88,6 +91,8 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
     public override string[] ColumnNames => names;
 
     public override ColumnType[]? ColumnTypes => types;
+
+    public override bool[]? IntervalColumns => intervals;
 
     public override bool HasRows => hasPending && pending is not null;
 
@@ -117,9 +122,9 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
             if (first.PayloadCase != QueryStreamMessage.PayloadOneofCase.Schema)
                 throw new CamusException("CADB0000", "Streaming query response did not start with a schema.");
 
-            (string[] names, ColumnType[] types) = ReadSchema(first.Schema);
+            (string[] names, ColumnType[] types, bool[]? intervals) = ReadSchema(first.Schema);
 
-            source = new(call, idle, idleTimeout, translate, observeTrailers, names, types);
+            source = new(call, idle, idleTimeout, translate, observeTrailers, names, types, intervals);
             source.pending = await source.ReadNextRowAsync(cancellationToken).ConfigureAwait(false);
             source.hasPending = true;
             return source;
@@ -266,20 +271,28 @@ internal sealed class GrpcStreamRowSource : CamusRowSource
         }
     }
 
-    private static (string[] Names, ColumnType[] Types) ReadSchema(ResultSchema schema)
+    /// <summary>
+    /// The names, the types and the interval marks of the output columns. <c>Intervals</c> is null when
+    /// the result has no interval column. Shared with the buffered result of <see cref="GrpcTransport"/>.
+    /// </summary>
+    internal static (string[] Names, ColumnType[] Types, bool[]? Intervals) ReadSchema(ResultSchema schema)
     {
         int columnCount = schema.Columns.Count;
         string[] names = new string[columnCount];
         ColumnType[] types = new ColumnType[columnCount];
+        bool[]? intervals = null;
 
         for (int i = 0; i < columnCount; i++)
         {
             ColumnSchema column = schema.Columns[i];
             names[i] = column.Name;
             types[i] = GrpcValueCodec.ToClientColumnType(column.Type);
+
+            if (column.IntervalAsText)
+                (intervals ??= new bool[columnCount])[i] = true;
         }
 
-        return (names, types);
+        return (names, types, intervals);
     }
 
     // Disposing a call that has not finished cancels it, which is how a reader closed early tells the
