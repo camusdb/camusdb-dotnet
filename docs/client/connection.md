@@ -61,7 +61,7 @@ await connection.OpenAsync();
 | Key | Default | Description |
 | --- | --- | --- |
 | `Endpoint` | required | Server URL, or a comma-separated pool. |
-| `Database` | required for transactions | Database name sent with each statement, transaction and pipeline. `OpenAsync` does not need it, and a statement can go without it. See [Admin connection without a database](databases-and-ddl.md#admin-connection-without-a-database). |
+| `Database` | required for transactions | Database name sent with each statement, transaction and pipeline. `OpenAsync` does not need it, and a statement can go without it. See [Admin connection without a database](databases-and-ddl.md#admin-connection-without-a-database). `shop@v2` selects a [schema edition](schema-editions.md) of the database `shop`. |
 | `Timeout` | `10` | Request timeout in seconds. `COMMIT` and `ROLLBACK` wait at least 20 s. See [When the answer to a COMMIT does not arrive](transactions.md#when-the-answer-to-a-commit-does-not-arrive). |
 | `Protocol` | `rest` | `rest` or `grpc`. See [Transport](transport.md). |
 | `HttpVersion` | `1.1` | Highest HTTP version for REST: `1.1`, `2` or `3`. See [HTTP/2 and HTTP/3](transport.md#http2-and-http3-over-rest). |

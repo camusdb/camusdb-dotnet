@@ -31,7 +31,7 @@ Run a procedure with `ctx.Database.ExecuteSqlAsync($"CALL transfer({from}, {to},
 - Keys must be `string`, `int`, `long`, `short` or `Guid`.
 - `[ConcurrencyCheck]` works on `short`/`int`/`long`; `[Timestamp]`/`IsRowVersion()` on `byte[]` (provider-generated). A stale write throws `DbUpdateConcurrencyException`.
 - Foreign keys run only `NO ACTION`/`RESTRICT` on the server; `Cascade`, `SetNull` and `SetDefault` affect tracked dependents only ([Relationships](relationships-and-concurrency.md#relationships-and-foreign-keys)). No foreign-key cycles.
-- `ALTER COLUMN` changes only nullability, storage strategy and comment. A migration that changes a column type throws `NotSupportedException`. To change a type, drop and recreate the column.
+- `ALTER COLUMN` changes only nullability, storage strategy and comment. A migration that changes a column type throws `NotSupportedException`, unless the step is in a [schema edition](migrations.md#schema-editions). Without an edition, drop and recreate the column.
 - `CHECK` must be a deterministic single-row predicate: no subqueries, aggregates or volatile functions (`now()`, `gen_uuid_v4/v7()`). A violation throws `CamusException` `CADB0303` (in `DbUpdateException`). A `NULL` operand passes.
 - `array(T)` maps `long[]`, `string[]`, `double[]`, `bool[]`. It is written whole only, and has no default or seed data. A query can use `Contains`, `Count`, `Any` and `Length` on it, and no other element query ([Arrays](model-and-types.md#arrays)).
 - A `NUMERIC` with more than 28–29 significant digits throws `InvalidCastException` when read into a `decimal`.

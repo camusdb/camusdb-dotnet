@@ -1,6 +1,6 @@
 # EF Core: migrations
 
-Supported migration operations and their SQL, comments, column storage, and the rights a migrator needs.
+Supported migration operations and their SQL, schema editions, comments, column storage, and the rights a migrator needs.
 
 ## Migrations
 
@@ -27,9 +27,10 @@ dotnet ef database update
 | Column storage strategy | inline `STORAGE X` on create / add column; `ALTER TABLE t ALTER COLUMN col SET STORAGE X` |
 | Rewrite stored rows (`migrationBuilder.RewriteStorage`) | `ALTER TABLE t REWRITE STORAGE [INLINE]` |
 | Empty a table (`migrationBuilder.TruncateTable`) | `TRUNCATE TABLE t` |
+| Start a schema edition (`migrationBuilder.BeginEdition`) | `BEGIN EDITION 'name' [WITH (DEADLINE = '...')]` |
 | Raw SQL | passed through as-is |
 
-`AlterColumn` can change only nullability, storage strategy or comment.
+`AlterColumn` can change only nullability, storage strategy or comment. It can change the type of a column only in a [schema edition](#schema-editions).
 
 `migrationBuilder.TruncateTable("t")` runs outside the migration transaction, because CamusDB refuses `TRUNCATE` in a transaction (`CADB0538`). If a later step fails, the table stays empty. A truncate has no automatic reverse, so write `Down` for it yourself (see [Empty a table](saving-data.md#empty-a-table)). Run `ANALYZE` on the table after you fill it again, because the optimizer has no statistics for the new rows.
 
@@ -72,7 +73,7 @@ public partial class AddStockColumn : Migration
 
 EF Core runs the commands of a migration in a transaction. A command that suppresses the transaction runs outside it: EF Core commits the open transaction before the command and begins a new one after it.
 
-The server setting `transactional_ddl_enabled` decides what a schema statement does in that transaction. The server got this setting on 2026-11-22, and it is off by default:
+The server setting `transactional_ddl_enabled` decides what a schema statement does in that transaction. The server got this setting on 2026-11-22, and it is on by default since 2026-11-29:
 
 - **Setting off, or an older server.** Each schema statement commits at once. A failed migration keeps the schema statements that ran before the failure.
 - **Setting on.** The schema statements that stay in the transaction roll back with it. A failed migration undoes them, together with the rows it wrote.
@@ -99,6 +100,74 @@ A server from before this rule (the first version of the setting) refuses more s
 EF Core logs `NonTransactionalMigrationOperationWarning` for each command that runs outside the transaction. The warning is correct for every server: a failure after such a command leaves the migration partly applied. EF Core also refuses to run a migration with such a command inside a transaction that you began yourself.
 
 With the setting off, a command that runs outside the transaction changes nothing for the schema statement itself, because the statement commits at once in both cases. The only difference is for the rows of `InsertData` and raw SQL steps before the command: they commit before the command, not at the end of the migration.
+
+## Schema editions
+
+A schema edition is a named version of the schema. The old version of the application uses the old names and types with `Database=shop`, and the new version uses the new ones with `Database=shop@v2`. For the deploy sequence and the error codes, see [Schema editions and database aliases](../client/schema-editions.md).
+
+`dotnet ef migrations add` does not generate an edition. Change the generated `Up` by hand:
+
+1. Add `BeginEdition` before the steps of the edition.
+2. Add `Using` and `DownUsing` to the steps that need an expression.
+3. Put the steps that add a column to a table before the other steps on that table.
+
+```csharp
+protected override void Up(MigrationBuilder migrationBuilder)
+{
+    migrationBuilder.BeginEdition("v2", deadline: TimeSpan.FromDays(2));
+
+    migrationBuilder.AddColumn<string>("region", "orders", "string", nullable: false)
+        .Using("'unknown'");
+
+    migrationBuilder.AlterColumn<long>("total", "orders", "int64", nullable: false, oldClrType: typeof(double), oldType: "float64")
+        .Using("CAST(total * 100 AS int64)")
+        .DownUsing("CAST(total AS float64) / 100");
+
+    migrationBuilder.DropColumn("legacy_flag", "orders")
+        .DownUsing("false");
+
+    migrationBuilder.RenameColumn("note", "orders", "remark");
+    migrationBuilder.RenameTable("orders", newName: "customer_orders");
+}
+
+protected override void Down(MigrationBuilder migrationBuilder)
+    => migrationBuilder.Sql("ALTER DATABASE shop ROLLBACK EDITION 'v2'", suppressTransaction: true);
+```
+
+`Using` computes the new column when the old application writes a row. `DownUsing` computes the old column when the new application writes a row. The text goes to the server as it is.
+
+| Step | `Using` | `DownUsing` |
+| --- | --- | --- |
+| `AddColumn` | Optional. A `NOT NULL` column needs it or a default | - |
+| `AlterColumn` that changes the type | Required | Required |
+| `AlterColumn` that sets `NOT NULL` | Required in an edition | Optional. Without it, the old column takes the new value |
+| `DropColumn` | - | Optional. A `NOT NULL` column needs it or a default |
+
+The rules of the provider:
+
+- The edition block starts at `BeginEdition` and ends at the end of the migration. The steps before `BeginEdition` commit first. A migration can have one `BeginEdition`.
+- The block is one transaction. If a step fails, nothing of the block applies.
+- EF Core commits the block, and then it writes the row in `__EFMigrationsHistory`. The server refuses a row write in the block.
+- A step that suppresses the transaction (`TruncateTable`, `RewriteStorage`, or `Sql` with `suppressTransaction: true`) throws `InvalidOperationException` in the block. It would commit the block too early.
+- `Using` and `DownUsing` without `BeginEdition` throw `InvalidOperationException`.
+- A step that changes the type of a column can change nothing else of that column.
+- Use `BeginEdition`, not `migrationBuilder.Sql("BEGIN EDITION ...")`. With raw SQL, the provider does not know the block, and the migration fails.
+
+The server refuses other steps in the block, such as `InsertData`, and `CreateIndex` on an existing table (`CADB0538`). Put them in another migration.
+
+Before you run the migration:
+
+- Use the database name alone in the connection string of the migrator. After the deadline, use the new edition name.
+- Raise `Database.SetCommandTimeout(...)`. A column with `Using` and a change of type fill the column of each row that exists.
+- Complete the edition after the deploy, with `ALTER DATABASE shop COMPLETE EDITION 'v2'`. Do not put this statement in the same `MigrateAsync` run, because the old application still uses the old edition at that time.
+
+`Down` works until you complete the edition. The server never uses the name of an edition again, so the same `Up` fails with `CADB0854` after a `Down`. Change the name in `BeginEdition` before you run it again.
+
+EF Core logs `NonTransactionalMigrationOperationWarning` for the comment line that starts the block. If the process stops between the commit of the block and the history row, the edition exists and the history row does not. The next run then fails with `CADB0854`. Read `SHOW EDITIONS` to make sure that the edition is `Active`. Then add the row:
+
+```sql
+INSERT INTO `__EFMigrationsHistory` (`MigrationId`, `ProductVersion`) VALUES ('20261215000000_OrdersV2', '10.0.13');
+```
 
 ## Comments
 

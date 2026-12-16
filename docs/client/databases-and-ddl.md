@@ -13,6 +13,8 @@ await connection.CreateDatabaseAsync("otherdb", ifNotExists: true);
 await connection.DropDatabaseAsync("otherdb");
 ```
 
+These calls take the name of a database, not of a [schema edition](schema-editions.md). A name such as `shop@v2` throws `CADB0400` before the client sends anything. To keep the old name of a renamed database, see [Database aliases](schema-editions.md#database-aliases).
+
 ### Admin connection without a database
 
 A connection that only creates, branches, drops or lists databases by name does not need `Database`. `OpenAsync` needs only `Endpoint`:
@@ -89,7 +91,7 @@ await connection.CreateCamusCommand(
 
 ## DDL in a transaction
 
-A DDL command with a `Transaction` sends the transaction with the statement. The server setting `transactional_ddl_enabled` decides what the statement does. The server got this setting on 2026-11-22, and it is off by default:
+A DDL command with a `Transaction` sends the transaction with the statement. The server setting `transactional_ddl_enabled` decides what the statement does. The server got this setting on 2026-11-22, and it is on by default since 2026-11-29:
 
 - **Setting off, or an older server.** The statement commits at once, in a transaction of its own. A later `Rollback` does not undo it.
 - **Setting on.** The statement becomes part of the transaction. The later statements of the transaction see the change. `Commit` makes the change visible together with the rows. `Rollback` undoes both.

@@ -48,6 +48,7 @@ The links are absolute because NuGet shows this file as the package page.
 | [Transport](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/transport.md) | REST or gRPC, HTTP/2 and HTTP/3 |
 | [Learned routing](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/learned-routing.md) | Send statements directly to the node that leads the data |
 | [Databases and DDL](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/databases-and-ddl.md) | Create and drop databases, ping, schema statements, truncate |
+| [Schema editions and database aliases](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/schema-editions.md) | Run an old and a new version of an application on one database |
 | [Data types](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/data-types.md) | Column types, NUMERIC, JSONB, large values |
 | [Writing data](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/writing-data.md) | INSERT, RETURNING, ON CONFLICT, UPSERT |
 | [Reading data](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/client/reading-data.md) | SELECT, streaming results, query result cache |
@@ -68,7 +69,7 @@ The links are absolute because NuGet shows this file as the package page.
 | [Model and types](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/model-and-types.md) | Entities, type mapping, database lifecycle |
 | [Saving data](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/saving-data.md) | Insert, update, delete, batching, bulk update and delete, truncate |
 | [Queries](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/querying.md) | LINQ translation, strings, JSON, vector search, joins |
-| [Migrations](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/migrations.md) | Schema migrations, comments, large values |
+| [Migrations](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/migrations.md) | Schema migrations, schema editions, comments, large values |
 | [Views](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/views.md) | Views and materialized views |
 | [Relationships and concurrency](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/relationships-and-concurrency.md) | Foreign keys, concurrency tokens |
 | [Functions and limitations](https://github.com/camusdb/camusdb-dotnet/blob/main/docs/efcore/functions-and-limitations.md) | Extension functions, what the provider does not support |

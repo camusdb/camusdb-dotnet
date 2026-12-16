@@ -42,16 +42,74 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
     {
         IReadOnlyList<MigrationOperation> prepared = ForeignKeysEnabled ? FoldIndexesIntoCreateTable(operations) : operations;
 
+        int begin = IndexOfEditionBlock(prepared);
+        if (begin < 0)
+            return Generate(prepared, MigrationTransactionPlan.Build(prepared, ForeignKeysEnabled), model, options);
+
+        // The block is a transaction of its own, from BEGIN EDITION to the end of the migration. The boundary
+        // ends the transaction before it, and it makes EF Core commit the block before the history row.
+        MigrationOperation[] before = [.. prepared.Take(begin)];
+
+        return
+        [
+            .. Generate(before, MigrationTransactionPlan.Build(before, ForeignKeysEnabled), model, options),
+            new EditionBoundaryCommand(
+                Dependencies.CommandBuilderFactory.Create().Append(EditionBoundaryCommand.Text).Build(),
+                Dependencies.CurrentContext.Context,
+                Dependencies.Logger),
+            .. Generate([.. prepared.Skip(begin)], MigrationTransactionPlan.ForEditionBlock(), model, options),
+        ];
+    }
+
+    private IReadOnlyList<MigrationCommand> Generate(
+        IReadOnlyList<MigrationOperation> operations,
+        MigrationTransactionPlan plan,
+        IModel? model,
+        MigrationsSqlGenerationOptions options)
+    {
         MigrationTransactionPlan? previous = transactionPlan;
-        transactionPlan = MigrationTransactionPlan.Build(prepared, ForeignKeysEnabled);
+        transactionPlan = plan;
         try
         {
-            return base.Generate(prepared, model, options);
+            return base.Generate(operations, model, options);
         }
         finally
         {
             transactionPlan = previous;
         }
+    }
+
+    /// <summary>
+    /// The index of the <see cref="BeginEditionOperation"/> that starts the edition block of the migration, or
+    /// -1 when it has none. Refuses a migration whose block cannot be one transaction.
+    /// </summary>
+    private static int IndexOfEditionBlock(IReadOnlyList<MigrationOperation> operations)
+    {
+        int begin = -1;
+
+        for (int i = 0; i < operations.Count; i++)
+        {
+            switch (operations[i])
+            {
+                case BeginEditionOperation edition when begin >= 0:
+                    throw new InvalidOperationException(
+                        $"The migration starts the edition '{edition.Name}' in the edition block of " +
+                        $"'{((BeginEditionOperation)operations[begin]).Name}'. A database has one live edition migration at a " +
+                        "time. Put each edition in a migration of its own.");
+
+                case BeginEditionOperation:
+                    begin = i;
+                    break;
+
+                case SqlOperation { SuppressTransaction: true } sql when begin >= 0:
+                    throw new InvalidOperationException(
+                        $"The step '{sql.Sql}' suppresses the transaction, so it would commit the edition block of " +
+                        $"'{((BeginEditionOperation)operations[begin]).Name}' before the block is complete. Move the step to " +
+                        "another migration, or put it before BeginEdition.");
+            }
+        }
+
+        return begin;
     }
 
     /// <summary>
@@ -129,6 +187,17 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
 
     protected override void Generate(MigrationOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
+        if (operation is BeginEditionOperation edition)
+        {
+            builder.Append("BEGIN EDITION '").Append(edition.Name).Append("'");
+
+            if (edition.Deadline is { } deadline)
+                builder.Append(" WITH (DEADLINE = '").Append(DurationText(deadline)).Append("')");
+
+            builder.EndCommand();
+            return;
+        }
+
         if (operation is CreateTableWithIndexesOperation folded)
         {
             GenerateCreateTable(folded.Table, folded.Indexes, builder, terminate: true);
@@ -136,6 +205,42 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         }
 
         base.Generate(operation, model, builder);
+    }
+
+    /// <summary>
+    /// The duration in the largest unit that gives a whole number, such as <c>2 days</c> or <c>90 minutes</c>.
+    /// The server reads interval text, which has no unit below the microsecond, so the rest of a tick is cut.
+    /// </summary>
+    private static string DurationText(TimeSpan duration)
+    {
+        (long amount, string unit) = duration.Ticks switch
+        {
+            var t when t % TimeSpan.TicksPerDay == 0 => (t / TimeSpan.TicksPerDay, "day"),
+            var t when t % TimeSpan.TicksPerHour == 0 => (t / TimeSpan.TicksPerHour, "hour"),
+            var t when t % TimeSpan.TicksPerMinute == 0 => (t / TimeSpan.TicksPerMinute, "minute"),
+            var t when t % TimeSpan.TicksPerSecond == 0 => (t / TimeSpan.TicksPerSecond, "second"),
+            var t => (t / TimeSpan.TicksPerMicrosecond, "microsecond"),
+        };
+
+        return string.Create(CultureInfo.InvariantCulture, $"{amount} {unit}{(amount == 1 ? "" : "s")}");
+    }
+
+    /// <summary>
+    /// The <c>USING</c> or <c>DOWN USING</c> expression of a step, or null when the step has none. The server
+    /// accepts the clauses only in an edition block, so an expression outside one is refused here, with the
+    /// fix named.
+    /// </summary>
+    private string? EditionExpression(MigrationOperation operation, string annotation, string column)
+    {
+        if (operation[annotation] is not string expression)
+            return null;
+
+        if (transactionPlan is not { IsEditionBlock: true })
+            throw new InvalidOperationException(
+                $"The step on the column '{column}' has a USING or DOWN USING expression, and CamusDB accepts one only in " +
+                "an edition block. Add migrationBuilder.BeginEdition(...) before the step.");
+
+        return expression;
     }
 
     protected override void Generate(
@@ -262,6 +367,9 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         if (operation.Comment is not null)
             builder.Append(" COMMENT ").Append(CamusCommentSyntax.Literal(operation.Comment, $"column '{operation.Table}.{operation.Name}'"));
 
+        if (EditionExpression(operation, CamusAnnotationNames.EditionUsing, $"{operation.Table}.{operation.Name}") is { } expression)
+            builder.Append(" USING (").Append(expression).Append(")");
+
         if (terminate)
             builder.EndCommand(RunsOutsideTransaction(operation));
     }
@@ -276,6 +384,9 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
 
         builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                .Append(" DROP COLUMN ").Append(helper.DelimitIdentifier(operation.Name));
+
+        if (EditionExpression(operation, CamusAnnotationNames.EditionDownUsing, $"{operation.Table}.{operation.Name}") is { } expression)
+            builder.Append(" DOWN USING (").Append(expression).Append(")");
 
         if (terminate)
             builder.EndCommand();
@@ -408,20 +519,53 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
 
     // CamusDB cannot change a column's stored type in place, but it does support toggling a column's
     // NOT NULL constraint (ALTER COLUMN ... SET/DROP NOT NULL), changing its storage strategy
-    // (ALTER COLUMN ... SET STORAGE) and re-describing it (COMMENT ON COLUMN). Map those three; reject
-    // anything that would require rewriting the column's type. The NOT NULL and the storage commands can run
-    // outside the migration transaction (see MigrationTransactionPlan); the comment stays in it.
+    // (ALTER COLUMN ... SET STORAGE) and re-describing it (COMMENT ON COLUMN). Map those three. A change of
+    // type runs only in an edition block, where each edition has a column of its own (ALTER COLUMN ... TYPE).
+    // The NOT NULL and the storage commands can run outside the migration transaction (see
+    // MigrationTransactionPlan); the comment stays in it.
     protected override void Generate(AlterColumnOperation operation, IModel? model, MigrationCommandListBuilder builder)
     {
         var helper = Dependencies.SqlGenerationHelper;
 
-        if (!string.Equals(GetDdlType(operation), GetDdlType(operation.OldColumn), StringComparison.Ordinal))
-            throw new NotSupportedException("CamusDB does not support altering an existing column type.");
+        string column = $"{operation.Table}.{operation.Name}";
+        bool typeChanged = !string.Equals(GetDdlType(operation), GetDdlType(operation.OldColumn), StringComparison.Ordinal);
+
+        if (typeChanged && (transactionPlan is not { IsEditionBlock: true }
+            || operation[CamusAnnotationNames.EditionUsing] is null || operation[CamusAnnotationNames.EditionDownUsing] is null))
+            throw new NotSupportedException(
+                $"CamusDB changes the type of a column only in an edition block. For the column '{column}', add " +
+                "migrationBuilder.BeginEdition(...) before the step, and give the step both expressions: .Using(...) computes " +
+                "the new column from a row of the previous edition, and .DownUsing(...) computes the old column from a row of " +
+                "the new edition.");
+
+        string? usingSql = EditionExpression(operation, CamusAnnotationNames.EditionUsing, column);
+        string? downUsingSql = EditionExpression(operation, CamusAnnotationNames.EditionDownUsing, column);
 
         bool nullabilityChanged = operation.IsNullable != operation.OldColumn.IsNullable;
         bool commentChanged = !string.Equals(operation.Comment, operation.OldColumn.Comment, StringComparison.Ordinal);
         CamusColumnStorage? storage = GetStorage(operation);
         bool storageChanged = storage != GetStorage(operation.OldColumn);
+
+        if (typeChanged)
+        {
+            // The block takes no second change of a table after a change of type, so the rest cannot follow.
+            if (nullabilityChanged || storageChanged || commentChanged)
+                throw new NotSupportedException(
+                    $"An edition block can change only the type of the column '{column}' in this step. Put the change of its " +
+                    "nullability, storage strategy or comment in a later migration.");
+
+            builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
+                   .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
+                   .Append(" TYPE ").Append(GetDdlType(operation))
+                   .Append(" USING (").Append(usingSql!).Append(") DOWN USING (").Append(downUsingSql!).Append(")");
+            builder.EndCommand();
+            return;
+        }
+
+        if ((usingSql ?? downUsingSql) is not null && (usingSql is null || !nullabilityChanged || operation.IsNullable))
+            throw new NotSupportedException(
+                $"The step on the column '{column}' has an expression that no clause can take. A USING expression applies to a " +
+                "change of type and to a column that becomes NOT NULL, and a DOWN USING expression needs a USING expression.");
 
         if (!nullabilityChanged && !commentChanged && !storageChanged)
         {
@@ -442,6 +586,12 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
             builder.Append("ALTER TABLE ").Append(helper.DelimitIdentifier(operation.Table))
                    .Append(" ALTER COLUMN ").Append(helper.DelimitIdentifier(operation.Name))
                    .Append(operation.IsNullable ? " DROP NOT NULL" : " SET NOT NULL");
+
+            if (usingSql is not null)
+                builder.Append(" USING (").Append(usingSql).Append(")");
+            if (downUsingSql is not null)
+                builder.Append(" DOWN USING (").Append(downUsingSql).Append(")");
+
             builder.EndCommand(RunsOutsideTransaction(operation));
         }
 
@@ -772,7 +922,8 @@ public class CamusMigrationsSqlGenerator : MigrationsSqlGenerator
         if (operation.StartValue is { } startValue)
             builder.Append(" WITH ").Append(CamusSequenceSyntax.Number(startValue));
 
-        builder.EndCommand(suppressTransaction: true);
+        // In an edition block it stays inside, and the server refuses it: outside, it would commit the block.
+        builder.EndCommand(RunsOutsideTransaction(operation));
     }
 
     private static string GetDdlType(ColumnOperation col)

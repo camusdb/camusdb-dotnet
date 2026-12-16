@@ -52,6 +52,17 @@ internal sealed class MigrationTransactionPlan
     {
     }
 
+    /// <summary>
+    /// True for the plan of an edition block. Every command of the block is in its transaction, because a
+    /// command outside it would commit the block in the middle, and the steps after it would change the
+    /// schema that the previous edition uses. The server refuses a statement that a block does not accept,
+    /// and then nothing of the block applies.
+    /// </summary>
+    public bool IsEditionBlock { get; private init; }
+
+    /// <summary>The plan of an edition block: no command runs outside.</summary>
+    public static MigrationTransactionPlan ForEditionBlock() => new() { IsEditionBlock = true };
+
     /// <summary>True when the command of <paramref name="operation"/> runs outside the migration transaction.</summary>
     public bool RunsOutside(MigrationOperation operation) => outside.Contains(operation);
 

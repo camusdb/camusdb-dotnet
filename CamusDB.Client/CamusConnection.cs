@@ -386,7 +386,8 @@ public sealed class CamusConnection : DbConnection
     }
 
     /// <summary>Creates the database that this connection string names (<c>Database=</c>).</summary>
-    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database, and CADB0400
+    /// when it names a schema edition (<c>shop@v2</c>).</exception>
     public Task CreateDatabaseAsync(bool ifNotExists = false, CancellationToken cancellationToken = default)
         => CreateDatabaseWithRetryAsync(builder.GetDatabase(), ifNotExists, cancellationToken);
 
@@ -399,6 +400,8 @@ public sealed class CamusConnection : DbConnection
     // SerializableRetryHelper (which the EF execution strategy also uses).
     private async Task CreateDatabaseWithRetryAsync(string databaseName, bool ifNotExists, CancellationToken cancellationToken)
     {
+        RefuseEditionName(databaseName, "CREATE DATABASE");
+
         const int maxAttempts = 5;
 
         for (int attempt = 1; ; attempt++)
@@ -447,8 +450,29 @@ public sealed class CamusConnection : DbConnection
             .ConfigureAwait(false);
     }
 
+    /// <summary>
+    /// Refuses a <c>database@edition</c> name in a call that creates or drops a database. A request selects a
+    /// schema edition with that form, so a connection string can hold it, but a database name cannot hold
+    /// <c>@</c>. The server refuses the name too. Its answer does not name the cause, and over gRPC, where the
+    /// call is a SQL statement, it is a syntax error.
+    ///
+    /// <para>The name is refused and not cut at the <c>@</c>. An edition is one version of the schema, and a
+    /// drop removes the database with every edition, so the caller must name the database.</para>
+    /// </summary>
+    private static void RefuseEditionName(string databaseName, string statement)
+    {
+        if (databaseName is null || databaseName.IndexOf('@') is not (>= 0 and int separator))
+            return;
+
+        throw new CamusException(
+            "CADB0400",
+            $"{statement} takes the name of a database, and '{databaseName}' names a schema edition. " +
+            $"Use the database name '{databaseName[..separator]}'.");
+    }
+
     /// <summary>Drops the database that this connection string names (<c>Database=</c>).</summary>
-    /// <exception cref="CamusException">CADB0000 when the connection string names no database.</exception>
+    /// <exception cref="CamusException">CADB0000 when the connection string names no database, and CADB0400
+    /// when it names a schema edition (<c>shop@v2</c>).</exception>
     public Task DropDatabaseAsync(CancellationToken cancellationToken = default)
         => DropDatabaseImplAsync(builder.GetDatabase(), cancellationToken);
 
@@ -473,6 +497,9 @@ public sealed class CamusConnection : DbConnection
         bool ifNotExists,
         CancellationToken cancellationToken)
     {
+        RefuseEditionName(branchName, "CREATE DATABASE");
+        RefuseEditionName(sourceDatabaseName, "CREATE DATABASE");
+
         const int maxAttempts = 5;
 
         for (int attempt = 1; ; attempt++)
@@ -552,6 +579,8 @@ public sealed class CamusConnection : DbConnection
 
     private async Task DropDatabaseImplAsync(string databaseName, CancellationToken cancellationToken)
     {
+        RefuseEditionName(databaseName, "DROP DATABASE");
+
         string endpoint = builder.GetEndpoint();
 
         await builder.GetTransport()

@@ -51,4 +51,18 @@ public static class CamusAnnotationNames
     /// entity. Absent means <see langword="true"/>: the vector is loaded with the entity.
     /// </summary>
     public const string VectorLoadWithEntity = Prefix + "VectorLoadWithEntity";
+
+    /// <summary>
+    /// The expression of the <c>USING</c> clause of a migration step in an edition block. A write of the
+    /// previous edition computes the column of the new edition with it. Set by
+    /// <see cref="CamusEditionMigrationExtensions.Using(Microsoft.EntityFrameworkCore.Migrations.Operations.Builders.OperationBuilder{Microsoft.EntityFrameworkCore.Migrations.Operations.AddColumnOperation}, string)"/>.
+    /// </summary>
+    public const string EditionUsing = Prefix + "EditionUsing";
+
+    /// <summary>
+    /// The expression of the <c>DOWN USING</c> clause of a migration step in an edition block. A write of the
+    /// new edition computes the column of the previous edition with it. Set by
+    /// <see cref="CamusEditionMigrationExtensions.DownUsing(Microsoft.EntityFrameworkCore.Migrations.Operations.Builders.OperationBuilder{Microsoft.EntityFrameworkCore.Migrations.Operations.DropColumnOperation}, string)"/>.
+    /// </summary>
+    public const string EditionDownUsing = Prefix + "EditionDownUsing";
 }
