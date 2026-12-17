@@ -32,6 +32,47 @@ internal static class CamusEndpointHealth
     }
 
     /// <summary>
+    /// Whether a REST call failed while the HTTP handler opened its connection, before any byte of the
+    /// request went out. The REST counterpart of <see cref="IsEndpointUnreachable(RpcException)"/>. The
+    /// quarantine test, <see cref="MarkUnreachableIfTransportFailed(CamusEndpointPool, string, FlurlHttpException)"/>,
+    /// is wider: it also counts a call that was sent and then lost.
+    ///
+    /// <para>The signal is <see cref="HttpRequestError.ConnectionError"/> or
+    /// <see cref="HttpRequestError.NameResolutionError"/>, which the .NET handler sets only while it
+    /// connects: a refused connection, a host it cannot reach, a name it cannot resolve.
+    /// <see cref="Transport.Http3FallbackHandler"/> relies on the same rule to send a request again.
+    /// A request that was sent and then lost gets another error kind: <c>ResponseEnded</c> when the
+    /// server closed the connection, and <c>Unknown</c> over an <see cref="IOException"/> when it reset
+    /// the connection. A TLS handshake failure is left out, because a second endpoint with the same
+    /// certificate fails the same way.</para>
+    ///
+    /// <para>An <see cref="IOException"/> anywhere in the chain also gives false. It is the shape of a
+    /// read or a write on an open connection, and a caller told "never sent" can run a commit two
+    /// times.</para>
+    ///
+    /// <para>A timeout of the whole call (<see cref="FlurlHttpTimeoutException"/>) gives false. Its
+    /// exception does not tell if the connection opened before the deadline.</para>
+    /// </summary>
+    public static bool IsEndpointUnreachable(FlurlHttpException exception)
+    {
+        if (exception.Call?.Response is not null || exception is FlurlHttpTimeoutException)
+            return false;
+
+        bool connectFailed = false;
+
+        for (Exception? inner = exception.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is IOException)
+                return false;
+
+            if (inner is HttpRequestException { HttpRequestError: HttpRequestError.ConnectionError or HttpRequestError.NameResolutionError })
+                connectFailed = true;
+        }
+
+        return connectFailed;
+    }
+
+    /// <summary>
     /// The gRPC counterpart: an endpoint that refused or timed out the connection itself is set aside.
     /// Before this existed the gRPC path translated the failure and moved on, so a killed node was never
     /// quarantined on gRPC and learned routing kept steering every statement at it — measured at ~28,000

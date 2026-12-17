@@ -21,11 +21,19 @@ namespace CamusDB.Client.Transport;
 /// The text ends up in an exception that applications log verbatim, and none of it is this driver's:
 /// it comes from the server, from an intermediary, or from the HTTP client — which puts the full
 /// request URL in its own message.</para>
+///
+/// <para>A call that failed while it connected, before the request went out, gives
+/// <see cref="CamusClientErrorCodes.EndpointUnreachable"/>, as the gRPC transport does. The caller can send
+/// it again. Every other failure with no response body gives <c>CADB0000</c>, because the server can
+/// already have run the request. See <see cref="CamusEndpointHealth.IsEndpointUnreachable(FlurlHttpException)"/>.</para>
 /// </summary>
 internal static class RestErrorTranslator
 {
     public static async Task<CamusException> TranslateAsync(FlurlHttpException ex)
     {
+        if (CamusEndpointHealth.IsEndpointUnreachable(ex))
+            return Unreachable(ex);
+
         string response = await ex.GetResponseStringAsync().ConfigureAwait(false);
 
         if (!string.IsNullOrEmpty(response))
@@ -48,6 +56,31 @@ internal static class RestErrorTranslator
         }
 
         return new CamusException("CADB0000", CamusErrorText.Sanitize(ex.Message));
+    }
+
+    /// <summary>
+    /// The error of a call that could not connect. The message names the endpoint and the reason of the
+    /// HTTP handler, as the gRPC transport does, and leaves out the request path that Flurl puts in its
+    /// own message.
+    /// </summary>
+    private static CamusException Unreachable(FlurlHttpException ex)
+    {
+        Exception reason = ex;
+
+        for (Exception? inner = ex.InnerException; inner is not null; inner = inner.InnerException)
+        {
+            if (inner is HttpRequestException)
+            {
+                reason = inner;
+                break;
+            }
+        }
+
+        string endpoint = ex.Call?.Request?.Url?.Root ?? "the endpoint";
+
+        return new CamusException(
+            CamusClientErrorCodes.EndpointUnreachable,
+            $"Endpoint {CamusErrorText.Sanitize(endpoint)} could not be reached: {CamusErrorText.Sanitize(reason.Message)}");
     }
 
     /// <summary>

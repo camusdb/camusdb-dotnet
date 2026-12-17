@@ -19,6 +19,7 @@ public static class CamusClientErrorCodes
     /// refused, no route, connect timeout). Because nothing was sent, the operation is safe to retry —
     /// on another endpoint, which the driver has just quarantined this one in favour of. Distinct from
     /// <c>CADB0000</c>, which also covers a call that was sent and then lost, whose outcome is unknown.
+    /// The gRPC and the REST transports both raise it. Up to 0.21.3, REST raised <c>CADB0000</c> instead.
     /// </summary>
     public const string EndpointUnreachable = "CADB0001";
 }

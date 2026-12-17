@@ -97,6 +97,13 @@ CamusConnectionStringBuilder builder = new(
 
 An unreachable endpoint is skipped for 30 seconds. All connections with the same `Endpoint` value share the rotation and this health state, also under EF Core.
 
+The error code tells you if the request left the client. REST and gRPC use the same codes:
+
+- `CADB0001` (`CamusClientErrorCodes.EndpointUnreachable`): the client could not connect, so it did not send the request. You can send it again to another endpoint.
+- `CADB0000`: the connection failed after the client sent the request. The result is not known. Do not run a commit again from `BEGIN`.
+
+Up to client 0.21.3, REST gave `CADB0000` for a refused connection too.
+
 ## Parsing
 
 - Keys are case-insensitive and trimmed.
