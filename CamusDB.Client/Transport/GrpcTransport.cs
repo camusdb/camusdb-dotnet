@@ -1047,15 +1047,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
 
     private static CamusResultSet BuildResultSet(ResultSchema schema, IReadOnlyList<ResultRow> rows)
     {
-        int columnCount = schema.Columns.Count;
-        string[] names = new string[columnCount];
-        ColumnType[] types = new ColumnType[columnCount];
-        for (int i = 0; i < columnCount; i++)
-        {
-            ColumnSchema column = schema.Columns[i];
-            names[i] = column.Name;
-            types[i] = GrpcValueCodec.ToClientColumnType(column.Type);
-        }
+        (string[] names, ColumnType[] types, bool[]? intervals) = GrpcStreamRowSource.ReadSchema(schema);
+        int columnCount = names.Length;
 
         int rowCount = rows.Count;
         ColumnValue[] cells = new ColumnValue[rowCount * columnCount];
@@ -1069,7 +1062,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                 cells[rowBase + c] = c < valueCount ? GrpcValueCodec.Decode(values[c]) : ColumnValue.Null;
         }
 
-        return new CamusResultSet(names, cells, rowCount, types);
+        return new CamusResultSet(names, cells, rowCount, types, intervals);
     }
 
     private SqlRequest BuildSqlRequest(TransportSqlRequest request)

@@ -36,6 +36,12 @@ public sealed class CamusResultSet
     /// </summary>
     public ColumnType[]? ColumnTypes { get; }
 
+    /// <summary>
+    /// True at the position of each string column that the server marked as an interval, or null when
+    /// it marked none. See <see cref="CamusColumnSchema.IntervalAsText"/>.
+    /// </summary>
+    internal bool[]? IntervalColumns { get; }
+
     public int RowCount { get; }
 
     public int ColumnCount => ColumnNames.Length;
@@ -46,11 +52,17 @@ public sealed class CamusResultSet
     }
 
     public CamusResultSet(string[] columnNames, ColumnValue[] cells, int rowCount, ColumnType[]? columnTypes)
+        : this(columnNames, cells, rowCount, columnTypes, intervalColumns: null)
+    {
+    }
+
+    internal CamusResultSet(string[] columnNames, ColumnValue[] cells, int rowCount, ColumnType[]? columnTypes, bool[]? intervalColumns)
     {
         ColumnNames = columnNames;
         this.cells = cells;
         RowCount = rowCount;
         ColumnTypes = columnTypes;
+        IntervalColumns = intervalColumns;
     }
 
     /// <summary>
@@ -65,6 +77,7 @@ public sealed class CamusResultSet
         string[] names = new string[columnCount];
         ColumnType[] types = new ColumnType[columnCount];
         ColumnType[]? elementTypes = null;
+        bool[]? intervals = null;
 
         for (int i = 0; i < columnCount; i++)
         {
@@ -75,9 +88,12 @@ public sealed class CamusResultSet
                 (elementTypes ??= new ColumnType[columnCount])[i] = elementType;
             else if (columns[i].Type == ColumnType.Jsonb && columns[i].JsonbAsText == true)
                 (elementTypes ??= new ColumnType[columnCount])[i] = JsonbTextForm;
+
+            if (columns[i].IntervalAsText == true)
+                (intervals ??= new bool[columnCount])[i] = true;
         }
 
-        return FromWireCore(names, types, elementTypes, rows);
+        return FromWireCore(names, types, elementTypes, intervals, rows);
     }
 
     /// <summary>
@@ -98,9 +114,9 @@ public sealed class CamusResultSet
     /// </summary>
     internal static CamusResultSet FromWire(JsonElement columns, JsonElement rows)
     {
-        (string[] names, ColumnType[] types, ColumnType[]? elementTypes) = ReadSchema(columns);
+        (string[] names, ColumnType[] types, ColumnType[]? elementTypes, bool[]? intervals) = ReadSchema(columns);
 
-        return FromWireCore(names, types, elementTypes, rows);
+        return FromWireCore(names, types, elementTypes, intervals, rows);
     }
 
     /// <summary>
@@ -108,17 +124,20 @@ public sealed class CamusResultSet
     /// an array column the <c>elementType</c> of its elements. <c>ElementTypes</c> is null when no column
     /// carries one (a result without array columns, or a server older than the field), and a column
     /// without one holds <see cref="ColumnType.Null"/> there; either way its elements are then inferred
-    /// from their JSON tokens. Shared by the buffered decoder and the streaming header.
+    /// from their JSON tokens. <c>Intervals</c> has the positions of the columns marked
+    /// <c>intervalAsText</c>, and is null when there are none. Shared by the buffered decoder and the
+    /// streaming header.
     /// </summary>
-    internal static (string[] Names, ColumnType[] Types, ColumnType[]? ElementTypes) ReadSchema(JsonElement columns)
+    internal static (string[] Names, ColumnType[] Types, ColumnType[]? ElementTypes, bool[]? Intervals) ReadSchema(JsonElement columns)
     {
         if (columns.ValueKind != JsonValueKind.Array)
-            return ([], [], null);
+            return ([], [], null, null);
 
         int columnCount = columns.GetArrayLength();
         string[] names = new string[columnCount];
         ColumnType[] types = new ColumnType[columnCount];
         ColumnType[]? elementTypes = null;
+        bool[]? intervals = null;
 
         int i = 0;
         foreach (JsonElement column in columns.EnumerateArray())
@@ -136,18 +155,21 @@ public sealed class CamusResultSet
                      column.TryGetProperty("jsonbAsText", out JsonElement asText) && asText.ValueKind == JsonValueKind.True)
                 (elementTypes ??= new ColumnType[columnCount])[i] = JsonbTextForm;
 
+            if (column.TryGetProperty("intervalAsText", out JsonElement interval) && interval.ValueKind == JsonValueKind.True)
+                (intervals ??= new bool[columnCount])[i] = true;
+
             i++;
         }
 
-        return (names, types, elementTypes);
+        return (names, types, elementTypes, intervals);
     }
 
-    private static CamusResultSet FromWireCore(string[] names, ColumnType[] types, ColumnType[]? elementTypes, JsonElement rows)
+    private static CamusResultSet FromWireCore(string[] names, ColumnType[] types, ColumnType[]? elementTypes, bool[]? intervals, JsonElement rows)
     {
         int columnCount = names.Length;
 
         if (rows.ValueKind != JsonValueKind.Array || columnCount == 0)
-            return new CamusResultSet(names, [], 0, types);
+            return new CamusResultSet(names, [], 0, types, intervals);
 
         int rowCount = rows.GetArrayLength();
         ColumnValue[] cells = new ColumnValue[rowCount * columnCount];
@@ -171,7 +193,7 @@ public sealed class CamusResultSet
             r++;
         }
 
-        return new CamusResultSet(names, cells, rowCount, types);
+        return new CamusResultSet(names, cells, rowCount, types, intervals);
     }
 
     /// <summary>
@@ -452,14 +474,18 @@ public sealed class CamusResultSet
     {
         string[] names = new string[columns.Count];
         ColumnType[] types = new ColumnType[columns.Count];
+        bool[]? intervals = null;
 
         for (int i = 0; i < columns.Count; i++)
         {
             names[i] = columns[i].Name;
             types[i] = columns[i].Type;
+
+            if (columns[i].IntervalAsText == true)
+                (intervals ??= new bool[columns.Count])[i] = true;
         }
 
-        return new CamusResultSet(names, [], 0, types);
+        return new CamusResultSet(names, [], 0, types, intervals);
     }
 
     /// <summary>

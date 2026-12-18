@@ -253,7 +253,7 @@ public class TestJsonbValues
         Assert.True(reader.IsDBNull(0));
         Assert.Equal(4, reader.GetInt64(1));
 
-        (_, ColumnType[] types, ColumnType[]? elementTypes) = CamusResultSet.ReadSchema(schema.RootElement);
+        (_, ColumnType[] types, ColumnType[]? elementTypes, _) = CamusResultSet.ReadSchema(schema.RootElement);
         ColumnValue[] cells = new ColumnValue[2];
 
         for (int i = 0; i < expected.Length; i++)

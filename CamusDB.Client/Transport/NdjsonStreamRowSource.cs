@@ -54,6 +54,8 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
     // Per-column array element type from the header; null when no column has one.
     private readonly ColumnType[]? elementTypes;
 
+    private readonly bool[]? intervals;
+
     // The header is read at construction; to answer HasRows up front we also prefetch the first row, so a
     // pending row (or the knowledge that there is none) is held before the first Read.
     private ColumnValue[]? pending;
@@ -72,7 +74,7 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
 
     private NdjsonStreamRowSource(
         IDisposable? responseHandle, Stream stream, Utf8LineReader reader,
-        string[] names, ColumnType[] types, ColumnType[]? elementTypes)
+        string[] names, ColumnType[] types, ColumnType[]? elementTypes, bool[]? intervals)
     {
         this.responseHandle = responseHandle;
         this.stream = stream;
@@ -80,6 +82,7 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
         this.names = names;
         this.types = types;
         this.elementTypes = elementTypes;
+        this.intervals = intervals;
         scratch = new ColumnValue[types.Length];
         spare = new ColumnValue[types.Length];
     }
@@ -87,6 +90,8 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
     public override string[] ColumnNames => names;
 
     public override ColumnType[]? ColumnTypes => types;
+
+    public override bool[]? IntervalColumns => intervals;
 
     public override bool HasRows => hasPending && pending is not null;
 
@@ -109,9 +114,9 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
         if (headerLine is null)
             throw new CamusException("CADB0000", "Streaming query response ended before the schema header.");
 
-        (string[] names, ColumnType[] types, ColumnType[]? elementTypes) = ParseHeader(headerLine.Value);
+        (string[] names, ColumnType[] types, ColumnType[]? elementTypes, bool[]? intervals) = ParseHeader(headerLine.Value);
 
-        NdjsonStreamRowSource source = new(responseHandle, stream, reader, names, types, elementTypes);
+        NdjsonStreamRowSource source = new(responseHandle, stream, reader, names, types, elementTypes, intervals);
         source.pending = await source.ReadNextRowAsync(cancellationToken).ConfigureAwait(false);
         source.hasPending = true;
         return source;
@@ -205,7 +210,7 @@ internal sealed class NdjsonStreamRowSource : CamusRowSource
         return null;
     }
 
-    private static (string[] Names, ColumnType[] Types, ColumnType[]? ElementTypes) ParseHeader(ReadOnlyMemory<byte> headerLine)
+    private static (string[] Names, ColumnType[] Types, ColumnType[]? ElementTypes, bool[]? Intervals) ParseHeader(ReadOnlyMemory<byte> headerLine)
     {
         using JsonDocument doc = JsonDocument.Parse(headerLine);
         JsonElement root = doc.RootElement;
