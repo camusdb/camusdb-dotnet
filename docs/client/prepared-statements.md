@@ -62,6 +62,8 @@ CamusConnectionStringBuilder off = new(
 
 At the limit, the driver drops the least recently used statement. SQL that never repeats, such as concatenated values, then runs unprepared.
 
+When the driver drops a statement, it tells the server to release it. Over gRPC, the driver waits until the server answered every sent execution of that statement. A statement that waits behind other statements of its transaction therefore still finds its registration.
+
 `MaxAutoPrepare` counts per deployment, not per connection. The server's own limit is per login, across all its databases. Size `MaxAutoPrepare` for that shared budget.
 
 ## Behavior
@@ -71,5 +73,6 @@ At the limit, the driver drops the least recently used statement. SQL that never
 - Preparable: `SELECT`, `INSERT`, `UPSERT`, `UPDATE`, `DELETE`, `SHOW`, and a query that starts with `(`. On other statements `Prepare()` does nothing.
 - Preparing never fails a statement. If the server refuses, the statement runs unprepared.
 - The driver re-prepares automatically when a node or gRPC stream forgets a statement.
+- In a transaction, the driver cannot send the statement again after the server reports `CADB0520` (unknown prepared statement): the statements before it already ran. `SerializableRetryHelper.IsRetryable` returns true for this code, so roll back and replay the transaction from `BEGIN`. EF Core's `EnableRetryOnFailure` does this.
 
 `CamusConnectionStringBuilder.PreparedStatementCount` and `IsPrepared(sql)` report what is prepared now.

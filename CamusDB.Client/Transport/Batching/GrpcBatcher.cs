@@ -343,6 +343,38 @@ internal sealed class GrpcBatcher : IAsyncDisposable
     }
 
     /// <summary>
+    /// Returns this slot's registration for the statement with a hold taken on it, preparing it first
+    /// when needed. The caller names the id in one execution and then calls
+    /// <see cref="ReleasePrepared"/> when that execution is answered, or failed. Until then, a CLOSE of the
+    /// registration waits (see <see cref="PreparedUse"/>).
+    ///
+    /// <para>A registration whose CLOSE was asked for gives no hold. It is already out of the slot's
+    /// cache, so the next turn of the loop finds a newer registration or registers the statement again.</para>
+    /// </summary>
+    public async Task<PreparedSlotEntry> HoldPreparedAsync(int slotIndex, string database, string sql, CancellationToken ct)
+    {
+        while (true)
+        {
+            PreparedSlotEntry entry = await EnsurePreparedAsync(slotIndex, database, sql, ct).ConfigureAwait(false);
+
+            if (entry.Use.TryAcquire())
+                return entry;
+
+            InvalidatePrepared(slotIndex, database, sql, entry);
+        }
+    }
+
+    /// <summary>
+    /// Releases a hold from <see cref="HoldPreparedAsync"/>. When it was the last hold of a registration
+    /// whose CLOSE was asked for, this sends that CLOSE, off the caller's path.
+    /// </summary>
+    public void ReleasePrepared(int slotIndex, PreparedSlotEntry entry)
+    {
+        if (entry.Use.Release())
+            _ = SendCloseAsync(slotIndex, entry);
+    }
+
+    /// <summary>
     /// True when the transaction began on a stream that has since been rotated out, and is finishing
     /// there.
     ///
@@ -393,8 +425,18 @@ internal sealed class GrpcBatcher : IAsyncDisposable
     /// <summary>
     /// Releases a prepared statement on one slot. Best-effort by contract: the stream may already be
     /// gone, in which case the server freed the handle with it, so a failure here is not worth reporting.
+    ///
+    /// <para>When executions still hold the registration, the CLOSE is not sent now: the last of them
+    /// sends it when it is answered (see <see cref="PreparedUse"/>). The server runs a CLOSE at once, and a
+    /// statement that waits behind the statements of its transaction would otherwise find its id gone.</para>
     /// </summary>
     public async Task ClosePreparedAsync(int slotIndex, PreparedSlotEntry entry, CancellationToken ct)
+    {
+        if (entry.Use.RequestClose())
+            await SendCloseAsync(slotIndex, entry, ct).ConfigureAwait(false);
+    }
+
+    private async Task SendCloseAsync(int slotIndex, PreparedSlotEntry entry, CancellationToken ct = default)
     {
         try
         {

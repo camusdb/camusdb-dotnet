@@ -22,11 +22,19 @@ public static class SerializableRetryHelper
     // CADB0505 — transaction held open past MaxSerializableTransactionLifetimeMs; range locks released.
     // These three are "replay from BEGIN" transients: the transaction is dead and nothing it wrote
     // survived, so recovery re-runs the whole operation on a fresh transaction.
+    //
+    // CADB0520 — unknown prepared statement: the node or the gRPC stream does not know the id that the
+    // statement named, so the statement did not run. The driver re-prepares and resends a lone statement
+    // on its own. In a transaction it cannot: the statements before it ran, and a pipeline's statements
+    // after it ran too. The server does not end the transaction for this code, but a COMMIT_IF_OK after
+    // it does not commit, and the replay rolls the old transaction back before it begins a new one
+    // (EF Core's execution strategy does). So it is a "replay from BEGIN" code too.
     private static readonly HashSet<string> RetryableCodes =
     [
         "CADB0502",
         "CADB0504",
         "CADB0505",
+        CamusDB.Client.Transport.CamusPreparedStatementErrorCodes.UnknownPreparedStatement,
     ];
 
     /// <summary>

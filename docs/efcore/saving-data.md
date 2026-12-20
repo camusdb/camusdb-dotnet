@@ -78,7 +78,7 @@ await ctx.SaveChangesAsync(); // BEGIN, one exchange with 100 INSERT statements,
 - A batch of one row is one command. With no transaction (`AutoTransactionBehavior.Never`, or an ambient `TransactionScope`), each row is one command, as before.
 - Over REST, or to a server that does not read the pipeline contract, the pipeline sends one statement at a time. The results are the same.
 - Each row keeps its own result. The values that the server generates (`RETURNING`) go to the entity of their row. A stale concurrency token throws `DbUpdateConcurrencyException` for its own entity. A failed row throws `DbUpdateException` whose `Entries` holds its own entity, and the server rolls back the transaction, so nothing of the batch commits. A failure of the exchange itself (a lost connection) names every entity of the batch.
-- A conflict that EF can retry (`CADB0502`, `CADB0504`, `CADB0505`) throws `DbUpdateConcurrencyException`, as for one row.
+- A failure that EF can retry (`CADB0502`, `CADB0504`, `CADB0505`, `CADB0520`) throws `DbUpdateConcurrencyException`, as for one row. `CADB0520` means that the server did not know the prepared statement of a row. That row did not run.
 - EF Core logs and intercepts the batch as one command. Its text is the text of all its statements. A `DbCommandInterceptor` that changes that text owns it: the batch then runs the command as written, as one statement.
 
 ## Bulk Update and Delete

@@ -78,7 +78,7 @@ var options = new DbContextOptionsBuilder<AppDbContext>()
 
 ### Retry on failure
 
-`EnableRetryOnFailure` makes EF's execution strategy (retry policy) retry `SaveChangesAsync` and queries on `CADB0502`, `CADB0504`, `CADB0505`, or a message with `MustRetry`, `AlreadyLocked` or `commit returned Aborted`.
+`EnableRetryOnFailure` makes EF's execution strategy (retry policy) retry `SaveChangesAsync` and queries on `CADB0502`, `CADB0504`, `CADB0505`, `CADB0520`, or a message with `MustRetry`, `AlreadyLocked` or `commit returned Aborted`.
 
 ```csharp
 var options = new DbContextOptionsBuilder<AppDbContext>()

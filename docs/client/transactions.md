@@ -115,10 +115,13 @@ On a conflict the server aborts one transaction. Replay it from `BEGIN`, never o
 | `CADB0502` | `TransactionConflict` | Lock conflict; server aborted at lock-acquire time |
 | `CADB0504` | `TransactionMustRetry` | Routing retry budget exhausted; no data written |
 | `CADB0505` | `TransactionLifetimeExceeded` | Transaction held open past the server lifetime limit |
+| `CADB0520` | `UnknownPreparedStatement` | The node or gRPC stream did not know the prepared statement; that statement did not run |
+
+For `CADB0520`, the server does not end the transaction, and a pipeline commit does not commit it. Roll the transaction back before you replay it. A lone statement outside a transaction gets this code only rarely: the driver prepares it again and sends it again by itself.
 
 Never replay on `CADB0509` (`TransactionFinalizeUnresolved`): the commit may already be durable. `CommitAsync`/`RollbackAsync` re-issue the finalize themselves.
 
-`SerializableRetryHelper.IsRetryable(ex)` is `true` for the three codes and the messages `MustRetry`, `AlreadyLocked`, `commit returned Aborted`. `ExecuteAutocommitAsync` reruns the whole delegate:
+`SerializableRetryHelper.IsRetryable(ex)` is `true` for the four codes and the messages `MustRetry`, `AlreadyLocked`, `commit returned Aborted`. `ExecuteAutocommitAsync` reruns the whole delegate:
 
 ```csharp
 await SerializableRetryHelper.ExecuteAutocommitAsync(async ct =>

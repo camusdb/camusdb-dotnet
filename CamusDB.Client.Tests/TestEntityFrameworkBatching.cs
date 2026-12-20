@@ -369,6 +369,29 @@ public class TestEntityFrameworkBatching
     }
 
     [Fact]
+    public async Task AnUnknownPreparedStatementInThePipelineIsRetriedByTheExecutionStrategy()
+    {
+        // Vorpal 91e9e0d0: the statement did not run, and the pipeline does not commit. The execution
+        // strategy rolls the transaction back and runs the SaveChanges again on a new one.
+        CamusException stale = new("CADB0520", "Unknown prepared statement id (not prepared on this stream); prepare the statement again and retry");
+        (BatchContext ctx, BatchTransport transport) = Create(camus: camus => camus.EnableRetryOnFailure(
+            maxRetryCount: 3, maxRetryDelay: TimeSpan.FromMilliseconds(5), medianFirstRetryDelay: TimeSpan.FromMilliseconds(1)));
+        transport.Failure = (index, statement) => transport.Pipelines.Count == 1 && index == 1 ? stale : null;
+
+        await using (ctx)
+        {
+            for (int i = 0; i < 3; i++)
+                ctx.Rows.Add(new BatchRow { Id = $"r{i}", Name = $"n{i}" });
+
+            Assert.Equal(3, await ctx.SaveChangesAsync());
+        }
+
+        Assert.Equal(2, transport.Pipelines.Count);
+        Assert.Equal(3, transport.Pipelines[1].Statements.Count);
+        Assert.Equal([false, true], transport.Finalizes);
+    }
+
+    [Fact]
     public async Task AFailureOfTheExchangeNamesEveryEntity()
     {
         CamusException lost = new("CADB0000", "connection lost");

@@ -56,9 +56,17 @@ namespace CamusDB.Client.Transport;
 /// provider (Login has no token yet, Logout is handed the one to revoke), which is what keeps the
 /// provider from re-entering itself while it holds its login gate.</para>
 /// </summary>
-internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvider auth, GrpcBatchOptions? batchOptions = null)
+internal sealed class GrpcTransport(
+    CamusEndpointPool endpoints,
+    CamusTokenProvider auth,
+    GrpcBatchOptions? batchOptions = null,
+    Func<long, IBatchTransport>? batchStreams = null)
     : ICamusTransport, ICamusLoginClient, IDisposable
 {
+    // Test seam: opens the BatchExecute streams of the batcher in place of real gRPC calls. Null opens
+    // real ones.
+    private readonly Func<long, IBatchTransport>? batchStreams = batchStreams;
+
     // Per-transport rather than static: the stream pool and coalescing window are tuned from the
     // connection string, so two connection strings against different deployments size them independently.
     private readonly GrpcBatchOptions batchOptions = batchOptions ?? GrpcBatchOptions.Default;
@@ -85,7 +93,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
         CamusSql.CamusSqlClient client,
         Func<global::Grpc.Core.Metadata?> headers,
         Func<object?> credentialStamp,
-        GrpcBatchOptions batchOptions)
+        GrpcBatchOptions batchOptions,
+        Func<long, IBatchTransport>? batchStreams)
     {
         public GrpcChannel Channel { get; } = channel;
         public CamusSql.CamusSqlClient Client { get; } = client;
@@ -100,7 +109,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
         private readonly Lazy<GrpcBatcher> batcher = new(
             () => new GrpcBatcher(
                 batchOptions,
-                id => new GrpcBatchTransport(id, client, headers(), acceptResponseFrames: batchOptions.RequestFrames),
+                batchStreams ?? (id => new GrpcBatchTransport(id, client, headers(), acceptResponseFrames: batchOptions.RequestFrames)),
                 credentialStamp),
             LazyThreadSafetyMode.ExecutionAndPublication);
 
@@ -118,7 +127,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
         {
             GrpcChannel channel = CreateChannel(ep);
             return new ChannelEntry(
-                channel, new CamusSql.CamusSqlClient(channel), CurrentCallHeaders, () => auth.CurrentToken, this.batchOptions);
+                channel, new CamusSql.CamusSqlClient(channel), CurrentCallHeaders, () => auth.CurrentToken, this.batchOptions,
+                this.batchStreams);
         });
 
     private CamusSql.CamusSqlClient GetClient(string endpoint) => GetEntry(endpoint).Client;
@@ -385,10 +395,16 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
     ///
     /// <para>Prepared executions follow the lone-op rules (<see cref="ExecuteBatchedAsync"/>): a
     /// registration found stale before the write is forgotten and the pipeline is retried once prepared,
-    /// then inline; a transaction finishing on a rotated-out stream runs inline from the start. A stale
-    /// handle the server reports after the pipeline began (<c>CADB0520</c>) is a statement failure like
-    /// any other, because the transaction it began is gone with it; the caller retries from
-    /// <c>BEGIN</c>, as it would for a conflict.</para>
+    /// then inline; a transaction finishing on a rotated-out stream runs inline from the start. Each
+    /// prepared statement holds its registration until every op of the attempt is answered, so this
+    /// client's own CLOSE of a registration cannot remove an id that a waiting statement still names
+    /// (see <see cref="PreparedUse"/>).</para>
+    ///
+    /// <para>A stale handle the server reports after the pipeline was written (<c>CADB0520</c>) is not
+    /// retried here: the statements before it ran in the transaction, and resending them would apply
+    /// them twice. It is a statement failure. The statement did not run, and a <c>COMMIT_IF_OK</c> after
+    /// it does not commit. <see cref="SerializableRetryHelper"/> classifies the code as retryable, so the
+    /// caller rolls back and replays from <c>BEGIN</c>, as for a conflict.</para>
     /// </summary>
     public async Task<PipelineTransportResult> ExecutePipelineAsync(TransportPipelineRequest request, CancellationToken cancellationToken)
     {
@@ -408,26 +424,47 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                 (List<PipelineOp> ops, PreparedSlotEntry?[] entries) =
                     await BuildPipelineOpsAsync(batcher, slot, request, prepared, token).ConfigureAwait(false);
 
-                Task<object?>[] tasks = batcher.EnqueuePipeline(ops, slot, token);
+                bool unsupported = false, stale = false, cancelled = false;
+                Task<object?>[] tasks;
 
+                // The holds are released when every op of the attempt is answered or failed, and not
+                // before: a statement waits behind the statements before it on the server, and a CLOSE
+                // sent while it waits would remove its id. See PreparedUse.
                 try
                 {
-                    await Task.WhenAll(tasks).ConfigureAwait(false);
-                }
-                catch
-                {
-                    // Each task is read on its own below.
-                }
+                    tasks = batcher.EnqueuePipeline(ops, slot, token);
 
-                bool unsupported = false, stale = false, cancelled = false;
-                foreach (Task<object?> task in tasks)
+                    try
+                    {
+                        await Task.WhenAll(tasks).ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Each task is read on its own below.
+                    }
+
+                    foreach (Task<object?> task in tasks)
+                    {
+                        if (task.IsCanceled)
+                            cancelled = true;
+                        else if (task.Exception?.InnerException is PipelineUnsupportedException)
+                            unsupported = true;
+                        else if (task.Exception?.InnerException is PreparedStatementStaleException)
+                            stale = true;
+                    }
+
+                    if (stale && attempt < 2)
+                    {
+                        for (int i = 0; i < entries.Length; i++)
+                        {
+                            if (entries[i] is { } entry)
+                                batcher.InvalidatePrepared(slot, request.Database, request.Statements[i].Sql, entry);
+                        }
+                    }
+                }
+                finally
                 {
-                    if (task.IsCanceled)
-                        cancelled = true;
-                    else if (task.Exception?.InnerException is PipelineUnsupportedException)
-                        unsupported = true;
-                    else if (task.Exception?.InnerException is PreparedStatementStaleException)
-                        stale = true;
+                    ReleaseHolds(batcher, slot, entries);
                 }
 
                 if (cancelled)
@@ -438,14 +475,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                     return await SequentialPipeline.RunAsync(this, request, cancellationToken).ConfigureAwait(false);
 
                 if (stale && attempt < 2)
-                {
-                    for (int i = 0; i < entries.Length; i++)
-                    {
-                        if (entries[i] is { } entry)
-                            batcher.InvalidatePrepared(slot, request.Database, request.Statements[i].Sql, entry);
-                    }
                     continue;
-                }
 
                 return AssemblePipelineResult(request, tasks, slot);
             }
@@ -460,16 +490,47 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
         }
     }
 
+    /// <summary>Releases the holds that <see cref="BuildPipelineOpsAsync"/> took, one for each prepared
+    /// statement of the attempt.</summary>
+    private static void ReleaseHolds(GrpcBatcher batcher, int slot, PreparedSlotEntry?[] entries)
+    {
+        for (int i = 0; i < entries.Length; i++)
+        {
+            if (entries[i] is { } entry)
+                batcher.ReleasePrepared(slot, entry);
+        }
+    }
+
     /// <summary>
     /// The wire ops of a pipeline, in order, plus the prepared registration each statement used (null
     /// for an inline one) so a stale one can be forgotten. A registration that cannot be obtained makes
     /// that statement run inline, as for a lone op: preparing is an optimization.
+    ///
+    /// <para>Each registration in the result carries a hold (see <see cref="GrpcBatcher.HoldPreparedAsync"/>).
+    /// The caller releases the holds with <see cref="ReleaseHolds"/>. When this method throws, it releases
+    /// the holds it took.</para>
     /// </summary>
     private async Task<(List<PipelineOp> Ops, PreparedSlotEntry?[] Entries)> BuildPipelineOpsAsync(
         GrpcBatcher batcher, int slot, TransportPipelineRequest request, bool prepared, CancellationToken token)
     {
-        List<PipelineOp> ops = new(request.Statements.Count + 2);
         PreparedSlotEntry?[] entries = new PreparedSlotEntry?[request.Statements.Count];
+
+        try
+        {
+            return (await BuildPipelineOpsCoreAsync(batcher, slot, request, prepared, entries, token).ConfigureAwait(false), entries);
+        }
+        catch
+        {
+            ReleaseHolds(batcher, slot, entries);
+            throw;
+        }
+    }
+
+    private async Task<List<PipelineOp>> BuildPipelineOpsCoreAsync(
+        GrpcBatcher batcher, int slot, TransportPipelineRequest request, bool prepared, PreparedSlotEntry?[] entries,
+        CancellationToken token)
+    {
+        List<PipelineOp> ops = new(request.Statements.Count + 2);
 
         if (request.Start is { } options)
         {
@@ -505,8 +566,8 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             {
                 try
                 {
-                    PreparedSlotEntry entry = await batcher.EnsurePreparedAsync(slot, request.Database, statement.Sql, token).ConfigureAwait(false);
-                    entries[i] = entry;
+                    PreparedSlotEntry entry = await batcher.HoldPreparedAsync(slot, request.Database, statement.Sql, token).ConfigureAwait(false);
+                    entries[i] = entry;   // Held from here. The caller releases it, also when the op runs inline.
                     ops.Add(new PipelineOp(kind, BuildPreparedSqlRequest(sql, entry), entry.TransportId));
                     continue;
                 }
@@ -527,7 +588,7 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             ops.Add(new PipelineOp(BatchStatementKind.CommitIfOk, commit));
         }
 
-        return (ops, entries);
+        return ops;
     }
 
     /// <summary>Reads one answered pipeline, op by op, into the transport-neutral result.</summary>
@@ -696,6 +757,9 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
     /// proves nothing was written, so the statement runs inline rather than fail. A failure to <em>register</em> is absorbed instead —
     /// the statement simply runs inline, since preparing is an optimization and must never be the reason
     /// a working statement fails.</para>
+    ///
+    /// <para>The execution holds its registration until it is answered, so a CLOSE of that registration
+    /// waits for it (see <see cref="PreparedUse"/>).</para>
     /// </summary>
     private async Task<T> ExecuteBatchedAsync<T>(
         TransportSqlRequest request,
@@ -719,16 +783,33 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
             PreparedSlotEntry entry;
             SqlRequest wire;
 
+            // Held until the op is answered: a CLOSE of the registration waits for it, so the server
+            // still knows the id when the op runs. See PreparedUse.
             try
             {
-                entry = await batcher.EnsurePreparedAsync(slot, request.Database, request.Sql, cancellationToken).ConfigureAwait(false);
-                wire = BuildPreparedSqlRequest(request, entry);
+                entry = await batcher.HoldPreparedAsync(slot, request.Database, request.Sql, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is CamusException or RpcException)
             {
                 return await send(batcher, BuildSqlRequest(request), slot, null, cancellationToken).ConfigureAwait(false);
             }
 
+            try
+            {
+                wire = BuildPreparedSqlRequest(request, entry);
+            }
+            catch (CamusException)
+            {
+                batcher.ReleasePrepared(slot, entry);
+                return await send(batcher, BuildSqlRequest(request), slot, null, cancellationToken).ConfigureAwait(false);
+            }
+            catch
+            {
+                batcher.ReleasePrepared(slot, entry);
+                throw;
+            }
+
+            bool inline = false;
             try
             {
                 return await send(batcher, wire, slot, entry.TransportId, cancellationToken).ConfigureAwait(false);
@@ -744,8 +825,15 @@ internal sealed class GrpcTransport(CamusEndpointPool endpoints, CamusTokenProvi
                 // This exception is raised before anything is written, so nothing ran, and running
                 // inline is safe. Preparing is an optimization; it must never be why a statement fails.
                 batcher.InvalidatePrepared(slot, request.Database, request.Sql, entry);
-                return await send(batcher, BuildSqlRequest(request), slot, null, cancellationToken).ConfigureAwait(false);
+                inline = true;
             }
+            finally
+            {
+                batcher.ReleasePrepared(slot, entry);
+            }
+
+            if (inline)
+                return await send(batcher, BuildSqlRequest(request), slot, null, cancellationToken).ConfigureAwait(false);
         }
     }
 
