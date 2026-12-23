@@ -285,8 +285,8 @@ public sealed class CamusConnection : DbConnection
     /// back to this connection's <see cref="DefaultTransactionOptions"/>, then the connection-string
     /// defaults, then the server default.
     ///
-    /// <para>With learned routing off (no router — the default without a <c>RoutingNodes=</c> map),
-    /// <c>BEGIN</c> is sent here on the pool's next endpoint. With routing on, <c>BEGIN</c> is deferred
+    /// <para>With learned routing off (no router — the default with one endpoint, or
+    /// <c>RoutingMode=Off</c>), <c>BEGIN</c> is sent here on the pool's next endpoint. With routing on, <c>BEGIN</c> is deferred
     /// to the transaction's first statement, which starts it on that statement's learned endpoint —
     /// or sent here at once when <see cref="CamusTransactionOptions.Affinity"/> names the statement to
     /// route by. See <see cref="CamusTransaction"/> for what a caller can observe of the deferral.</para>

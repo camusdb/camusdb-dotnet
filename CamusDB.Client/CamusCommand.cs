@@ -1049,7 +1049,7 @@ public class CamusCommand : DbCommand, ICloneable
 
             LastCacheMetadata = result.CacheMetadata;
             LastRoutingAdvice = result.Routing;
-            router?.Learn(request.Database, request.Sql, CamusRouteOpKind.Query, result.Routing, observedRevision);
+            router?.Learn(request.Database, request.Sql, CamusRouteOpKind.Query, endpoint, result.Routing, observedRevision);
 
             operation?.Complete();
             return new CamusDataReader(result.ResultSet, LastCacheMetadata);
@@ -1157,7 +1157,7 @@ public class CamusCommand : DbCommand, ICloneable
             LastRoutingAdvice = result.Routing;
             LastWarning = result.Warning;
             LastRecordsAffected = result.AffectedRows;
-            router?.Learn(request.Database, request.Sql, CamusRouteOpKind.NonQuery, result.Routing, observedRevision);
+            router?.Learn(request.Database, request.Sql, CamusRouteOpKind.NonQuery, endpoint, result.Routing, observedRevision);
 
             operation?.Complete();
             return result;

@@ -100,7 +100,7 @@ public class TestStatementRouting
         router.Clock = () => Volatile.Read(ref now);
 
         Assert.Null(router.SelectEndpoint("db", "select 1", CamusRouteOpKind.Query, out long observed));
-        router.Learn("db", "select 1", CamusRouteOpKind.Query, Prefer("node-b"), observed);
+        router.Learn("db", "select 1", CamusRouteOpKind.Query, "", Prefer("node-b"), observed);
 
         Assert.Equal("http://b:9001", router.SelectEndpoint("db", "select 1", CamusRouteOpKind.Query, out _));
 
@@ -118,21 +118,21 @@ public class TestStatementRouting
             pool, maxHintAgeMs: 5_000);
 
         // Unmapped node identity.
-        router.Learn("db", "s", CamusRouteOpKind.Query, Prefer("node-zz"), 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", Prefer("node-zz"), 0);
         Assert.Equal(0, router.LearnedRouteCount);
 
         // Unknown metadata version.
         CamusRoutingAdvice unknownVersion = new(2, CamusRoutingDisposition.Prefer, "node-b", true, null, 5_000, null);
-        router.Learn("db", "s", CamusRouteOpKind.Query, unknownVersion, 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", unknownVersion, 0);
         Assert.Equal(0, router.LearnedRouteCount);
 
         // A reuse scope the driver does not recognize must never be treated as parameter-independent.
         CamusRoutingAdvice unknownScope = new(1, CamusRoutingDisposition.Prefer, "node-b", false, null, 5_000, null);
-        router.Learn("db", "s", CamusRouteOpKind.Query, unknownScope, 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", unknownScope, 0);
         Assert.Equal(0, router.LearnedRouteCount);
 
         // Non-positive TTL.
-        router.Learn("db", "s", CamusRouteOpKind.Query, Prefer("node-b", maxAgeMs: 0), 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", Prefer("node-b", maxAgeMs: 0), 0);
         Assert.Equal(0, router.LearnedRouteCount);
     }
 
@@ -144,7 +144,7 @@ public class TestStatementRouting
             new Dictionary<string, string>(StringComparer.Ordinal) { ["node-b"] = "http://b:9005" },
             pool, maxHintAgeMs: 60_000);
 
-        router.Learn("db", "s", CamusRouteOpKind.Query, Prefer("node-b", maxAgeMs: 60_000), 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", Prefer("node-b", maxAgeMs: 60_000), 0);
         Assert.Equal("http://b:9005", router.SelectEndpoint("db", "s", CamusRouteOpKind.Query, out _));
 
         // A learned route pointing at a node that stopped answering falls back to rotation.
@@ -160,11 +160,11 @@ public class TestStatementRouting
             new Dictionary<string, string>(StringComparer.Ordinal) { ["node-b"] = "http://b:9007" },
             pool, maxHintAgeMs: 60_000);
 
-        router.Learn("db", "s", CamusRouteOpKind.Query, Prefer("node-b", maxAgeMs: 60_000), 0);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", Prefer("node-b", maxAgeMs: 60_000), 0);
         Assert.Equal("http://b:9007", router.SelectEndpoint("db", "s", CamusRouteOpKind.Query, out long observed));
 
         CamusRoutingAdvice clear = new(1, CamusRoutingDisposition.Clear, null, false, null, 0, "ineligible");
-        router.Learn("db", "s", CamusRouteOpKind.Query, clear, observed);
+        router.Learn("db", "s", CamusRouteOpKind.Query, "", clear, observed);
 
         Assert.Null(router.SelectEndpoint("db", "s", CamusRouteOpKind.Query, out _));
     }
@@ -172,15 +172,27 @@ public class TestStatementRouting
     // ─── Connection-string parsing ────────────────────────────────────────────
 
     [Fact]
-    public void RoutingDefaultsToAuto_InertWithoutATrustMap()
+    public void RoutingDefaultsToAuto_InertWithOneEndpoint()
     {
         CamusConnectionStringBuilder builder = new("Endpoint=http://localhost:9101;Database=db");
 
-        // Auto by default, but with no RoutingNodes= there is nothing to route to: the router is
-        // null and the connection behaves exactly as Off — the trust map is the real opt-in.
+        // One endpoint leaves nothing to choose from: no router, and the connection behaves as Off.
         Assert.Equal(CamusRoutingMode.Auto, builder.RoutingMode);
         Assert.Null(builder.Router);
         Assert.Equal(5_000, builder.RoutingMaxHintAgeMs);
+
+        // The same address written twice is still one endpoint.
+        Assert.Null(new CamusConnectionStringBuilder(
+            "Endpoint=http://localhost:9101,http://localhost:9101;Database=db").Router);
+    }
+
+    [Fact]
+    public void AutoDefault_EngagesWithTwoEndpointsAndNoTrustMap()
+    {
+        Assert.NotNull(new CamusConnectionStringBuilder(
+            "Endpoint=http://localhost:9119,http://localhost:9120;Database=db").Router);
+        Assert.Null(new CamusConnectionStringBuilder(
+            "Endpoint=http://localhost:9119,http://localhost:9120;Database=db;RoutingMode=Off").Router);
     }
 
     [Fact]

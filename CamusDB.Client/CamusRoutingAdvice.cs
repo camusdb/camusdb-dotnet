@@ -46,8 +46,9 @@ public sealed class CamusRoutingAdvice
     public CamusRoutingDisposition Disposition { get; }
 
     /// <summary>
-    /// Opaque node identity to prefer, or null on a clear. The driver maps it through the
-    /// operator-configured <c>RoutingNodes=</c> trust map; it is never an address to dial directly.
+    /// Opaque node identity to prefer, or null on a clear. The driver maps it to a member of
+    /// <c>Endpoint=</c>, through <c>RoutingNodes=</c> or through the identities the nodes report in
+    /// <see cref="AnsweringNodeId"/>; it is never an address to dial directly.
     /// </summary>
     public string? PreferredNodeId { get; }
 
@@ -67,6 +68,12 @@ public sealed class CamusRoutingAdvice
     /// <summary>"singleTableHash", "ineligible", "placementUnknown", or "cacheAffinity".</summary>
     public string? Reason { get; }
 
+    /// <summary>
+    /// Opaque identity of the node that answered, in the same form as <see cref="PreferredNodeId"/>. Null
+    /// from a server that does not report it.
+    /// </summary>
+    public string? AnsweringNodeId { get; }
+
     internal CamusRoutingAdvice(
         int version,
         CamusRoutingDisposition disposition,
@@ -74,7 +81,8 @@ public sealed class CamusRoutingAdvice
         bool parametersIndependentScope,
         string? dependencyToken,
         int maxAgeMs,
-        string? reason)
+        string? reason,
+        string? answeringNodeId = null)
     {
         Version = version;
         Disposition = disposition;
@@ -83,6 +91,7 @@ public sealed class CamusRoutingAdvice
         DependencyToken = dependencyToken;
         MaxAgeMs = maxAgeMs;
         Reason = reason;
+        AnsweringNodeId = answeringNodeId;
     }
 
     /// <summary>
@@ -109,7 +118,8 @@ public sealed class CamusRoutingAdvice
             string.Equals(ReadString(routing, "reuseScope"), "statementParametersIndependent", StringComparison.Ordinal),
             ReadString(routing, "dependencyToken"),
             maxAgeMs,
-            ReadString(routing, "reason"));
+            ReadString(routing, "reason"),
+            ReadString(routing, "answeringNodeId"));
     }
 
     /// <summary>Builds advice from the typed REST DTO the non-query path deserializes. Null in, null out.</summary>
@@ -125,7 +135,8 @@ public sealed class CamusRoutingAdvice
             string.Equals(routing.ReuseScope, "statementParametersIndependent", StringComparison.Ordinal),
             routing.DependencyToken,
             routing.MaxAgeMs,
-            routing.Reason);
+            routing.Reason,
+            routing.AnsweringNodeId);
     }
 
     /// <summary>
@@ -154,7 +165,8 @@ public sealed class CamusRoutingAdvice
             advice.ReuseScope == Grpc.RoutingReuseScope.StatementParametersIndependent,
             advice.DependencyToken.Length > 0 ? advice.DependencyToken : null,
             advice.MaxAgeMs,
-            advice.Reason.Length > 0 ? advice.Reason : null);
+            advice.Reason.Length > 0 ? advice.Reason : null,
+            advice.AnsweringNodeId.Length > 0 ? advice.AnsweringNodeId : null);
     }
 
     private static CamusRoutingDisposition ParseDisposition(string? disposition) => disposition switch

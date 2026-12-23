@@ -221,7 +221,7 @@ public sealed class CamusPipeline
                 // on a follower, and every statement of the transaction is forwarded from there.
                 CamusRoutingAdvice? advice = outcome.Query?.Routing ?? outcome.NonQuery?.Routing;
                 if (advice is not null)
-                    router?.Learn(database, statements[i].Sql, batch[i].Command.PipelineRouteKind(batch[i].AsReader), advice, observed[i]);
+                    router?.Learn(database, statements[i].Sql, batch[i].Command.PipelineRouteKind(batch[i].AsReader), endpoint, advice, observed[i]);
             }
 
             if (commit && result.Committed)

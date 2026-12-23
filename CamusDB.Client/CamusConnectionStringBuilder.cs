@@ -277,10 +277,10 @@ public class CamusConnectionStringBuilder
     /// <summary>
     /// Learned statement routing mode, from <c>RoutingMode=</c> (case-insensitive: <c>Off</c>,
     /// <c>Learned</c>, <c>Auto</c>). Absent or unrecognized values default to
-    /// <see cref="CamusRoutingMode.Auto"/>: routing engages by itself when <c>RoutingNodes=</c>
-    /// maps at least two distinct pool members, and a connection string with no trust map — every
-    /// pre-routing connection string — behaves exactly as <see cref="CamusRoutingMode.Off"/>,
-    /// with requests byte-identical to a pre-routing driver.
+    /// <see cref="CamusRoutingMode.Auto"/>: routing engages by itself when there are at least two
+    /// distinct endpoints to choose from, those of <c>RoutingNodes=</c> or, without that key, those of
+    /// <c>Endpoint=</c>. A connection string with one endpoint behaves exactly as
+    /// <see cref="CamusRoutingMode.Off"/>, with requests byte-identical to a pre-routing driver.
     /// </summary>
     public CamusRoutingMode RoutingMode => ParseEnum<CamusRoutingMode>("RoutingMode") ?? CamusRoutingMode.Auto;
 
@@ -300,6 +300,10 @@ public class CamusConnectionStringBuilder
     /// address is dropped, so a response can never steer traffic at an address the operator did not
     /// list — and every routable address already passed the pool's own TLS validation. Lenient like
     /// the other keys: malformed entries are skipped, never thrown on.
+    ///
+    /// <para>The key is optional. Without it the driver learns the same map from the nodes' replies
+    /// (<see cref="CamusNodeIdentities"/>). With it the map is used as written and nothing is learned, so an
+    /// entry left out keeps that node from being a destination.</para>
     /// </summary>
     internal Dictionary<string, string> RoutingNodeAddresses
     {
@@ -331,8 +335,9 @@ public class CamusConnectionStringBuilder
     }
 
     /// <summary>
-    /// The learned-statement router for this connection string, or null when routing is off — the
-    /// default, and also the effective state when <c>RoutingNodes=</c> maps nothing usable
+    /// The learned-statement router for this connection string, or null when routing is off. It is off
+    /// with <see cref="CamusRoutingMode.Off"/>, with fewer than two distinct endpoints and no
+    /// <c>RoutingNodes=</c>, and when a <c>RoutingNodes=</c> map is too small to choose from
     /// (<see cref="CamusRoutingMode.Learned"/> needs at least one mapped endpoint,
     /// <see cref="CamusRoutingMode.Auto"/> at least two distinct ones). Shared process-wide per
     /// deployment-plus-routing-configuration, for the same reason as <see cref="EndpointPool"/>:
@@ -359,6 +364,19 @@ public class CamusConnectionStringBuilder
         if (mode == CamusRoutingMode.Off)
             return null;
 
+        int maxHintAge = RoutingMaxHintAgeMs;
+        CamusEndpointPool pool = EndpointPool;
+
+        if (!Config.TryGetValue("RoutingNodes", out string? map) || string.IsNullOrWhiteSpace(map))
+        {
+            if (new HashSet<string>(pool.Endpoints, StringComparer.OrdinalIgnoreCase).Count < 2)
+                return null;
+
+            return CamusStatementRouter.Shared(
+                string.Join('|', DeploymentKey, "identities-from-replies", maxHintAge),
+                () => new CamusStatementRouter(pool, maxHintAge));
+        }
+
         Dictionary<string, string> nodes = RoutingNodeAddresses;
 
         bool enabled = mode switch
@@ -371,7 +389,6 @@ public class CamusConnectionStringBuilder
         if (!enabled)
             return null;
 
-        int maxHintAge = RoutingMaxHintAgeMs;
         string routerKey = string.Join(
             '|',
             DeploymentKey,
@@ -380,7 +397,6 @@ public class CamusConnectionStringBuilder
             string.Join(',', nodes.OrderBy(static pair => pair.Key, StringComparer.Ordinal)
                 .Select(static pair => $"{pair.Key}={pair.Value}")));
 
-        CamusEndpointPool pool = EndpointPool;
         return CamusStatementRouter.Shared(routerKey, () => new CamusStatementRouter(nodes, pool, maxHintAge));
     }
 

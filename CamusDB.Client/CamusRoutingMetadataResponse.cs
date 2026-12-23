@@ -41,4 +41,7 @@ internal sealed class CamusRoutingMetadataResponse
 
     [JsonPropertyName("reason")]
     public string? Reason { get; set; }
+
+    [JsonPropertyName("answeringNodeId")]
+    public string? AnsweringNodeId { get; set; }
 }

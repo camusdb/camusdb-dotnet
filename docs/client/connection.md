@@ -80,7 +80,7 @@ await connection.OpenAsync();
 | `BackupTimeout` | `300` | Backup request timeout in seconds. |
 | `AllowInsecureCredentials` | `false` | `true` allows credentials to a remote `http://` endpoint. See [TLS](authentication.md#tls). |
 | `RoutingMode` | `Auto` | `Auto`, `Learned` or `Off`. See [Learned routing](learned-routing.md). |
-| `RoutingNodes` | | Map from server node identities to `Endpoint` members. |
+| `RoutingNodes` | learned from replies | Map from server node identities to `Endpoint` members. |
 | `RoutingMaxHintAge` | `5000` | Max ms to reuse a learned route. |
 | `IsolationLevel`, `TransactionMode`, `Locking` | server default | Defaults for transactions and autocommit statements. See [Transactions](transactions.md#isolation-level-mode-and-optimistic-locking). |
 
@@ -88,7 +88,7 @@ An invalid value falls back to the default.
 
 ## Endpoint pool
 
-With several endpoints, the client uses round-robin (each request takes the next endpoint):
+With several endpoints, the client sends a statement to the node that leads its data once it has learned which one that is. See [Learned routing](learned-routing.md). Everything else uses round-robin (each request takes the next endpoint):
 
 ```csharp
 CamusConnectionStringBuilder builder = new(

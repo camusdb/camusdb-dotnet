@@ -145,9 +145,8 @@ public class TestTransactionRouting
         MockNode(httpTest, 9304, advertise: null);
         MockNode(httpTest, 9306, advertise: null);
 
-        // No trust map: the Auto default builds no router, so BEGIN behaves exactly as before routing.
         CamusConnectionStringBuilder builder = new(
-            "Endpoint=http://localhost:9304,http://localhost:9306;Database=test;MaxAutoPrepare=0");
+            "Endpoint=http://localhost:9304,http://localhost:9306;Database=test;MaxAutoPrepare=0;RoutingMode=Off");
         using CamusConnection connection = new(builder);
 
         CamusTransaction transaction = await connection.BeginTransactionAsync();
